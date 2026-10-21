@@ -19,6 +19,12 @@ import {
   BookOpen,
   Trash2,
   Loader2,
+  HelpCircle,
+  Calculator,
+  IdCard,
+  UserCheck,
+  UserX,
+  Layers,
 } from 'lucide-react';
 
 interface StudentActivityItem {
@@ -35,6 +41,12 @@ interface StudentReportItem {
   rank: number;
   userId: string;
   userName: string;
+  name?: string;
+  document?: string;
+  enrollmentNumber?: string;
+  registration?: string;
+  cpf?: string;
+  email?: string;
   totalGrade: number;
   isApproved: boolean;
   roundGrade?: number;
@@ -60,6 +72,17 @@ interface ClassReportModalProps {
   onRefresh?: () => void;
 }
 
+type DrillDownModalType = 
+  | 'QUIZZES' 
+  | 'EXAMS' 
+  | 'PRACTICES' 
+  | 'TOTAL_STUDENTS' 
+  | 'CLASS_AVERAGE' 
+  | 'APPROVED' 
+  | 'RECOVERY' 
+  | 'ATTENDANCE_ALERT' 
+  | null;
+
 export const ClassReportModal: React.FC<ClassReportModalProps> = ({
   isOpen,
   onClose,
@@ -74,37 +97,54 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
   onRefresh,
 }) => {
   const [selectedStudent, setSelectedStudent] = useState<StudentReportItem | null>(null);
+  const [activeDrillDown, setActiveDrillDown] = useState<DrillDownModalType>(null);
   const [deletingActivityId, setDeletingActivityId] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const totalStudents = students.length;
-  const approvedCount = students.filter((s) => s.isApproved).length;
-  const failedCount = totalStudents - approvedCount;
+  const approvedStudents = students.filter((s) => s.isApproved);
+  const recoveryStudents = students.filter((s) => !s.isApproved);
+  const approvedCount = approvedStudents.length;
+  const failedCount = recoveryStudents.length;
 
-  const atRiskAttendanceCount = students.filter(
+  const atRiskStudents = students.filter(
     (s) => s.attendancePercentage !== undefined && s.attendancePercentage < 75
-  ).length;
+  );
+  const atRiskAttendanceCount = atRiskStudents.length;
 
-  const classAverage =
-    totalStudents > 0
-      ? (students.reduce((acc, curr) => acc + (Number(curr.totalGrade) || 0), 0) / totalStudents).toFixed(1)
-      : '0.0';
+  const sumGrades = students.reduce((acc, curr) => acc + (Number(curr.totalGrade) || 0), 0);
+  const classAverage = totalStudents > 0 ? (sumGrades / totalStudents).toFixed(1) : '0.0';
 
   const calculatedQuizzesCount =
-    totalQuizzes ||
-    Math.max(...students.map((s) => s.quizzesCompleted?.length || 0), 0);
+    totalQuizzes || Math.max(...students.map((s) => s.quizzesCompleted?.length || 0), 0);
   const calculatedExamsCount =
-    totalExams ||
-    Math.max(...students.map((s) => s.examsCompleted?.length || 0), 0);
+    totalExams || Math.max(...students.map((s) => s.examsCompleted?.length || 0), 0);
   const calculatedPracticesCount =
-    totalPractices ||
-    Math.max(...students.map((s) => s.practicesCompleted?.length || 0), 0);
+    totalPractices || Math.max(...students.map((s) => s.practicesCompleted?.length || 0), 0);
+
+  const formatDoc = (s: StudentReportItem) => {
+    return s.document || s.cpf || s.enrollmentNumber || s.registration || 'Não informado';
+  };
+
+  const getDistinctActivities = (category: 'quizzesCompleted' | 'examsCompleted' | 'practicesCompleted') => {
+    const map = new Map<string, StudentActivityItem>();
+    students.forEach((s) => {
+      (s[category] || []).forEach((act) => {
+        if (!map.has(act.id || act.title)) {
+          map.set(act.id || act.title, act);
+        }
+      });
+    });
+    return Array.from(map.values());
+  };
 
   const exportToExcel = () => {
     const data = students.map((s) => ({
       Posicao: `${s.rank}º`,
-      Aluno: s.userName || (s as any).name || 'Aluno',
+      Aluno: s.userName || s.name || 'Aluno',
+      Documento_Matricula: formatDoc(s),
+      Email: s.email || 'N/D',
       Nota: Number(s.totalGrade || 0).toFixed(1),
       Situacao: s.isApproved ? 'APROVADO' : 'ABAIXO DA MEDIA',
       Frequencia: s.attendancePercentage !== undefined ? `${s.attendancePercentage}%` : 'N/D',
@@ -121,12 +161,14 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
 
     ws['!cols'] = [
       { wch: 10 },
+      { wch: 32 },
+      { wch: 22 },
       { wch: 30 },
-      { wch: 15 },
+      { wch: 12 },
       { wch: 20 },
       { wch: 15 },
       { wch: 25 },
-      { wch: 12 },
+      { wch: 10 },
     ];
 
     XLSX.writeFile(wb, `Relatorio_MyClassPluss_${classNameStr.replace(/\s+/g, '_')}.xlsx`);
@@ -136,7 +178,6 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
     window.print();
   };
 
-  // ⚡ Exclusão da submissão individual do aluno com recálculo automático
   const handleDeleteStudentActivity = async (activity: StudentActivityItem) => {
     if (!selectedStudent || !classId) {
       alert('Identificador da turma ou do aluno não localizado.');
@@ -153,7 +194,6 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
         `/academic/classes/${classId}/activities/${activity.id}/students/${selectedStudent.userId}/submission`
       );
 
-      // Atualiza o prontuário localmente
       setSelectedStudent((prev) => {
         if (!prev) return null;
         return {
@@ -164,7 +204,6 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
         };
       });
 
-      // Notifica o componente pai para buscar os novos dados consolidados
       if (onRefresh) {
         onRefresh();
       }
@@ -239,49 +278,88 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
             </div>
           </div>
 
-          {/* Barra de Atividades Realizadas na Disciplina */}
+          {/* Barra de Atividades Realizadas na Disciplina (CLICÁVEL) */}
           <div className="px-6 py-3 bg-slate-950/40 border-b border-slate-800/80 flex items-center gap-3 sm:gap-6 text-xs text-slate-300 overflow-x-auto">
-            <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider">Volume de Aulas:</span>
+            <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider shrink-0">Volume de Aulas:</span>
             
-            <div className="flex items-center gap-1.5 bg-purple-500/10 border border-purple-500/20 px-2.5 py-1 rounded-lg text-purple-300 font-bold">
+            <button
+              type="button"
+              onClick={() => setActiveDrillDown('QUIZZES')}
+              className="flex items-center gap-1.5 bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/30 px-3 py-1 rounded-lg text-purple-300 font-bold cursor-pointer transition-all active:scale-95 shrink-0"
+              title="Clique para ver os Quizzes aplicados nesta turma"
+            >
               <Gamepad2 className="w-3.5 h-3.5 text-purple-400" />
               <span>{calculatedQuizzesCount} Quizzes Aplicados</span>
-            </div>
+            </button>
 
-            <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg text-emerald-300 font-bold">
+            <button
+              type="button"
+              onClick={() => setActiveDrillDown('EXAMS')}
+              className="flex items-center gap-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 px-3 py-1 rounded-lg text-emerald-300 font-bold cursor-pointer transition-all active:scale-95 shrink-0"
+              title="Clique para ver as Avaliações Formais aplicadas nesta turma"
+            >
               <FileCheck2 className="w-3.5 h-3.5 text-emerald-400" />
               <span>{calculatedExamsCount} Avaliações Formais</span>
-            </div>
+            </button>
 
-            <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-lg text-amber-300 font-bold">
+            <button
+              type="button"
+              onClick={() => setActiveDrillDown('PRACTICES')}
+              className="flex items-center gap-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 px-3 py-1 rounded-lg text-amber-300 font-bold cursor-pointer transition-all active:scale-95 shrink-0"
+              title="Clique para ver as Práticas em Campo aplicadas nesta turma"
+            >
               <Wrench className="w-3.5 h-3.5 text-amber-400" />
               <span>{calculatedPracticesCount} Práticas em Campo</span>
-            </div>
+            </button>
           </div>
 
-          {/* Indicadores Gerais Consolidados */}
+          {/* Indicadores Gerais Consolidados (CLICÁVEIS) */}
           <div className="p-5 sm:p-6 grid grid-cols-2 sm:grid-cols-5 gap-3 sm:gap-4 bg-slate-950/50 border-b border-slate-800/80">
-            <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl text-center">
-              <span className="text-xs font-bold text-slate-400 block">Total de Alunos</span>
+            <div
+              onClick={() => setActiveDrillDown('TOTAL_STUDENTS')}
+              className="bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-blue-500/50 p-3.5 rounded-2xl text-center cursor-pointer transition-all active:scale-95 group shadow-sm"
+              title="Clique para ver a lista de estudantes com CPF/Matrícula"
+            >
+              <span className="text-xs font-bold text-slate-400 group-hover:text-blue-400 block transition-colors">
+                Total de Alunos
+              </span>
               <span className="text-2xl font-black text-white mt-1 block">{totalStudents}</span>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl text-center">
-              <span className="text-xs font-bold text-slate-400 block">Média da Sala</span>
+            <div
+              onClick={() => setActiveDrillDown('CLASS_AVERAGE')}
+              className="bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-blue-500/50 p-3.5 rounded-2xl text-center cursor-pointer transition-all active:scale-95 group shadow-sm"
+              title="Clique para ver a memória de cálculo da média da sala"
+            >
+              <span className="text-xs font-bold text-slate-400 group-hover:text-blue-400 block transition-colors">
+                Média da Sala
+              </span>
               <span className="text-2xl font-black text-blue-400 mt-1 block font-mono">{classAverage}</span>
             </div>
 
-            <div className="bg-emerald-950/30 border border-emerald-500/30 p-3.5 rounded-2xl text-center">
+            <div
+              onClick={() => setActiveDrillDown('APPROVED')}
+              className="bg-emerald-950/30 hover:bg-emerald-900/40 border border-emerald-500/30 hover:border-emerald-500/60 p-3.5 rounded-2xl text-center cursor-pointer transition-all active:scale-95 group shadow-sm"
+              title="Clique para ver a relação de alunos aprovados"
+            >
               <span className="text-xs font-bold text-emerald-400 block">Aprovados (≥ 7,0)</span>
               <span className="text-2xl font-black text-emerald-300 mt-1 block font-mono">{approvedCount}</span>
             </div>
 
-            <div className="bg-amber-950/30 border border-amber-500/30 p-3.5 rounded-2xl text-center">
+            <div
+              onClick={() => setActiveDrillDown('RECOVERY')}
+              className="bg-amber-950/30 hover:bg-amber-900/40 border border-amber-500/30 hover:border-amber-500/60 p-3.5 rounded-2xl text-center cursor-pointer transition-all active:scale-95 group shadow-sm"
+              title="Clique para ver os alunos em recuperação"
+            >
               <span className="text-xs font-bold text-amber-400 block">Recuperação (&lt; 7,0)</span>
               <span className="text-2xl font-black text-amber-300 mt-1 block font-mono">{failedCount}</span>
             </div>
 
-            <div className="bg-red-950/30 border border-red-500/30 p-3.5 rounded-2xl text-center col-span-2 sm:col-span-1">
+            <div
+              onClick={() => setActiveDrillDown('ATTENDANCE_ALERT')}
+              className="bg-red-950/30 hover:bg-red-900/40 border border-red-500/30 hover:border-red-500/60 p-3.5 rounded-2xl text-center col-span-2 sm:col-span-1 cursor-pointer transition-all active:scale-95 group shadow-sm"
+              title="Clique para ver o relatório de alunos com faltas excessivas"
+            >
               <span className="text-xs font-bold text-red-400 block">Alerta Freq. (&lt; 75%)</span>
               <span className="text-2xl font-black text-red-300 mt-1 block font-mono">{atRiskAttendanceCount}</span>
             </div>
@@ -329,7 +407,7 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
                         </td>
                         <td className="py-3.5 px-4 font-bold text-white text-sm group-hover:text-blue-300 transition-colors">
                           <div className="flex items-center gap-2">
-                            <span>{s.userName || (s as any).name || 'Aluno'}</span>
+                            <span>{s.userName || s.name || 'Aluno'}</span>
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-center font-black text-base font-mono">
@@ -350,7 +428,7 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
                           <div className="flex items-center justify-center gap-1.5 flex-wrap">
                             {isLowAttendance && (
                               <span className="inline-flex items-center gap-1 bg-red-500/20 text-red-300 border border-red-500/30 px-2 py-0.5 rounded-full text-[10px] font-bold">
-                                <AlertTriangle className="w-3 h-3" />
+                                <AlertTriangle className="w-3.5 h-3.5" />
                                 <span>Falta &lt; 75%</span>
                               </span>
                             )}
@@ -405,6 +483,282 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
       </div>
 
       {/* ========================================================================= */}
+      {/* ⚡ MODAIS INTERATIVOS DE DRILL-DOWN DOS INDICADORES E VOLUME DE AULAS */}
+      {/* ========================================================================= */}
+      {activeDrillDown && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in font-sans">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            
+            {/* CABEÇALHO DO SUBMODAL */}
+            <div className="p-5 border-b border-slate-800 bg-slate-950/80 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                {activeDrillDown === 'QUIZZES' && <Gamepad2 className="w-6 h-6 text-purple-400" />}
+                {activeDrillDown === 'EXAMS' && <FileCheck2 className="w-6 h-6 text-emerald-400" />}
+                {activeDrillDown === 'PRACTICES' && <Wrench className="w-6 h-6 text-amber-400" />}
+                {activeDrillDown === 'TOTAL_STUDENTS' && <Users className="w-6 h-6 text-blue-400" />}
+                {activeDrillDown === 'CLASS_AVERAGE' && <Calculator className="w-6 h-6 text-blue-400" />}
+                {activeDrillDown === 'APPROVED' && <CheckCircle2 className="w-6 h-6 text-emerald-400" />}
+                {activeDrillDown === 'RECOVERY' && <AlertTriangle className="w-6 h-6 text-amber-400" />}
+                {activeDrillDown === 'ATTENDANCE_ALERT' && <UserX className="w-6 h-6 text-red-400" />}
+
+                <div>
+                  <h3 className="text-base font-black text-white">
+                    {activeDrillDown === 'QUIZZES' && 'Quizzes Gamificados Aplicados'}
+                    {activeDrillDown === 'EXAMS' && 'Avaliações Formais Aplicadas'}
+                    {activeDrillDown === 'PRACTICES' && 'Práticas em Campo & Checklists'}
+                    {activeDrillDown === 'TOTAL_STUDENTS' && `Relação Nominal dos Alunos (${totalStudents})`}
+                    {activeDrillDown === 'CLASS_AVERAGE' && `Memória de Cálculo da Média da Turma (${classAverage})`}
+                    {activeDrillDown === 'APPROVED' && `Estudantes Aprovados (${approvedCount})`}
+                    {activeDrillDown === 'RECOVERY' && `Estudantes em Recuperação (< 7,0) (${failedCount})`}
+                    {activeDrillDown === 'ATTENDANCE_ALERT' && `Alunos em Risco de Frequência (< 75%) (${atRiskAttendanceCount})`}
+                  </h3>
+                  <p className="text-xs text-slate-400">Turma: {classNameStr} • {courseNameStr}</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveDrillDown(null)}
+                className="p-2 text-slate-400 hover:text-white bg-slate-800 rounded-xl transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* CONTEÚDO ESPECÍFICO DE CADA MODALIDADE */}
+            <div className="p-6 overflow-y-auto flex-1 space-y-4 text-xs">
+              
+              {/* 1. QUIZZES / AVALIAÇÕES / PRÁTICAS */}
+              {(activeDrillDown === 'QUIZZES' || activeDrillDown === 'EXAMS' || activeDrillDown === 'PRACTICES') && (() => {
+                const targetKey = 
+                  activeDrillDown === 'QUIZZES' ? 'quizzesCompleted' :
+                  activeDrillDown === 'EXAMS' ? 'examsCompleted' : 'practicesCompleted';
+                const activities = getDistinctActivities(targetKey);
+
+                if (activities.length === 0) {
+                  return (
+                    <div className="p-8 text-center text-slate-500 italic border border-dashed border-slate-800 rounded-2xl">
+                      Nenhuma atividade desta categoria cadastrada ou realizada nesta turma.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-2.5">
+                    {activities.map((act, aIdx) => (
+                      <div key={act.id || aIdx} className="bg-slate-950 p-4 rounded-2xl border border-slate-800 flex items-center justify-between">
+                        <div>
+                          <strong className="text-sm font-bold text-white block">{act.title}</strong>
+                          <span className="text-[11px] text-slate-400">
+                            Tipo: {act.type || 'Oficial'} • Data: {act.date || 'Sessão Concluída'}
+                          </span>
+                        </div>
+                        <span className="bg-slate-900 px-3 py-1.5 rounded-xl border border-slate-800 text-emerald-400 font-mono font-bold text-xs">
+                          {act.statusLabel || 'Aplicado'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {/* 2. TOTAL DE ESTUDANTES (COM MATRÍCULA E CPF) */}
+              {activeDrillDown === 'TOTAL_STUDENTS' && (
+                <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-900 text-slate-400 font-bold text-[10px] uppercase border-b border-slate-800">
+                      <tr>
+                        <th className="p-3">Posição</th>
+                        <th className="p-3">Nome do Estudante</th>
+                        <th className="p-3">Documento (CPF / Matrícula)</th>
+                        <th className="p-3">E-mail Institucional</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {students.map((st, sIdx) => (
+                        <tr key={st.userId || sIdx} className="hover:bg-slate-900/40">
+                          <td className="p-3 font-mono font-bold text-slate-400">#{st.rank || sIdx + 1}</td>
+                          <td className="p-3 font-bold text-white">{st.userName || st.name}</td>
+                          <td className="p-3 font-mono text-emerald-400">{formatDoc(st)}</td>
+                          <td className="p-3 text-slate-400 font-mono text-[11px]">{st.email || 'Não cadastrado'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* 3. MÉDIA DA SALA COM DETALHAMENTO DA FÓRMULA */}
+              {activeDrillDown === 'CLASS_AVERAGE' && (
+                <div className="space-y-4">
+                  <div className="p-4 bg-blue-950/30 border border-blue-500/30 rounded-2xl flex items-center justify-between">
+                    <div>
+                      <span className="text-slate-400 block font-bold text-[11px] uppercase">Fórmula Oficial Aplicada</span>
+                      <strong className="text-white text-sm font-mono mt-0.5 block">
+                        Média = (Soma das Notas) ÷ (Total de Alunos)
+                      </strong>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-slate-400 block text-[11px]">Resultado</span>
+                      <span className="text-2xl font-black text-blue-400 font-mono">
+                        {sumGrades.toFixed(1)} ÷ {totalStudents} = {classAverage}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950 max-h-60 overflow-y-auto">
+                    <table className="w-full text-left">
+                      <thead className="bg-slate-900 text-slate-400 font-bold text-[10px] uppercase border-b border-slate-800 sticky top-0">
+                        <tr>
+                          <th className="p-2.5">Aluno</th>
+                          <th className="p-2.5 text-center">Nota Atribuída</th>
+                          <th className="p-2.5 text-right">Impacto na Média</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {students.map((s, idx) => (
+                          <tr key={s.userId || idx}>
+                            <td className="p-2.5 font-bold text-white">{s.userName || s.name}</td>
+                            <td className="p-2.5 text-center font-mono font-black text-amber-400">
+                              {Number(s.totalGrade || 0).toFixed(1)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono text-slate-400">
+                              +{((Number(s.totalGrade || 0)) / (totalStudents || 1)).toFixed(2)} pts
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* 4. APROVADOS OU RECUPERAÇÃO */}
+              {(activeDrillDown === 'APPROVED' || activeDrillDown === 'RECOVERY') && (() => {
+                const targetList = activeDrillDown === 'APPROVED' ? approvedStudents : recoveryStudents;
+                const isApprovedMode = activeDrillDown === 'APPROVED';
+
+                if (targetList.length === 0) {
+                  return (
+                    <div className="p-8 text-center text-slate-500 italic border border-dashed border-slate-800 rounded-2xl">
+                      Nenhum estudante nesta faixa avaliativa.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950">
+                    <table className="w-full text-left">
+                      <thead className="bg-slate-900 text-slate-400 font-bold text-[10px] uppercase border-b border-slate-800">
+                        <tr>
+                          <th className="p-3">Posição</th>
+                          <th className="p-3">Nome do Estudante</th>
+                          <th className="p-3 text-center">Nota Final</th>
+                          <th className="p-3 text-center">Frequência</th>
+                          <th className="p-3 text-right">Ação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {targetList.map((st, idx) => (
+                          <tr key={st.userId || idx} className="hover:bg-slate-900/40">
+                            <td className="p-3 font-mono text-slate-400">#{st.rank || idx + 1}</td>
+                            <td className="p-3 font-bold text-white">{st.userName || st.name}</td>
+                            <td className="p-3 text-center font-mono font-black">
+                              <span className={isApprovedMode ? 'text-emerald-400' : 'text-amber-400'}>
+                                {Number(st.totalGrade || 0).toFixed(1)}
+                              </span>
+                            </td>
+                            <td className="p-3 text-center font-mono">
+                              {st.attendancePercentage !== undefined ? `${st.attendancePercentage}%` : '100%'}
+                            </td>
+                            <td className="p-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveDrillDown(null);
+                                  setSelectedStudent(st);
+                                }}
+                                className="bg-blue-600/20 hover:bg-blue-600/40 text-blue-300 border border-blue-500/30 px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>Prontuário</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+
+              {/* 5. ALERTA DE FREQUÊNCIA (< 75%) */}
+              {activeDrillDown === 'ATTENDANCE_ALERT' && (
+                <div className="space-y-3">
+                  <div className="p-3.5 bg-red-950/40 border border-red-500/30 rounded-2xl flex items-center gap-2.5 text-red-300">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      Estudantes abaixo do mínimo regulamentar de 75% de assiduidade presencial.
+                    </span>
+                  </div>
+
+                  {atRiskStudents.length === 0 ? (
+                    <div className="p-8 text-center text-emerald-400 font-bold border border-dashed border-emerald-500/30 rounded-2xl bg-emerald-950/20">
+                      ✓ Todos os alunos da turma estão com assiduidade acima de 75%!
+                    </div>
+                  ) : (
+                    <div className="border border-slate-800 rounded-2xl overflow-hidden bg-slate-950">
+                      <table className="w-full text-left">
+                        <thead className="bg-slate-900 text-slate-400 font-bold text-[10px] uppercase border-b border-slate-800">
+                          <tr>
+                            <th className="p-3">Nome do Estudante</th>
+                            <th className="p-3 text-center">Frequência</th>
+                            <th className="p-3 text-center">Presenças / Faltas</th>
+                            <th className="p-3 text-center">Situação Legal</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60">
+                          {atRiskStudents.map((st, idx) => (
+                            <tr key={st.userId || idx} className="hover:bg-slate-900/40">
+                              <td className="p-3 font-bold text-white">{st.userName || st.name}</td>
+                              <td className="p-3 text-center font-mono font-black text-red-400">
+                                {st.attendancePercentage}%
+                              </td>
+                              <td className="p-3 text-center font-mono">
+                                <span className="text-emerald-400 font-bold">{st.totalPresences ?? '--'}P</span> / <span className="text-red-400 font-bold">{st.totalAbsences ?? '--'}F</span>
+                              </td>
+                              <td className="p-3 text-center">
+                                <span className="bg-red-500/20 text-red-300 border border-red-500/30 px-2 py-0.5 rounded-full text-[10px] font-black uppercase">
+                                  Reprovado por Falta
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            </div>
+
+            {/* RODAPÉ DO SUBMODAL */}
+            <div className="p-4 border-t border-slate-800 bg-slate-950/80 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setActiveDrillDown(null)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Voltar ao Dossiê
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
       {/* ⚡ MODAL DE PRONTUÁRIO INDIVIDUAL DO ALUNO (COM AÇÃO DE EXCLUIR ATIVIDADE) */}
       {/* ========================================================================= */}
       {selectedStudent && (
@@ -426,7 +780,7 @@ export const ClassReportModal: React.FC<ClassReportModalProps> = ({
                     </span>
                   </div>
                   <h3 className="text-xl font-black text-white mt-0.5">
-                    {selectedStudent.userName || (selectedStudent as any).name || 'Aluno'}
+                    {selectedStudent.userName || selectedStudent.name || 'Aluno'}
                   </h3>
                   <p className="text-xs text-slate-400">
                     Turma: <strong className="text-slate-200">{classNameStr}</strong> • Disciplina: <strong className="text-blue-400 uppercase">{displaySubjectName}</strong>

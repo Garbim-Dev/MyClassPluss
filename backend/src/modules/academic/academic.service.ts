@@ -411,6 +411,78 @@ export class AcademicService {
     });
   }
 
+  // ⚡ LISTAR TODOS OS ALUNOS CADASTRADOS NO SISTEMA (VISÃO GLOBAL)
+  async listAllStudents(search?: string) {
+    const where: any = { role: 'ALUNO' };
+
+    if (search && search.trim() !== '') {
+      const clean = search.trim();
+      const cleanDoc = clean.replace(/\D/g, '');
+      where.OR = [
+        { name: { contains: clean, mode: 'insensitive' } },
+        { nickname: { contains: clean, mode: 'insensitive' } },
+        { email: { contains: clean, mode: 'insensitive' } },
+        ...(cleanDoc ? [{ document: { contains: cleanDoc } }] : []),
+      ];
+    }
+
+    const students = await this.prisma.user.findMany({
+      where,
+      include: {
+        enrollments: {
+          include: {
+            class: {
+              include: {
+                course: true,
+              },
+            },
+          },
+        },
+        examSubmissions: {
+          select: {
+            id: true,
+            totalScore: true,
+            isApproved: true,
+          },
+        },
+        attendances: {
+          select: {
+            status: true,
+          },
+        },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return students.map((st) => {
+      const totalActivities = st.examSubmissions.length;
+      const sumGrades = st.examSubmissions.reduce((acc, sub) => acc + Number(sub.totalScore ?? 0), 0);
+      const averageGrade = totalActivities > 0 ? Number((sumGrades / totalActivities).toFixed(1)) : 0.0;
+
+      const totalDays = st.attendances.length;
+      const presentDays = st.attendances.filter((a) => a.status === 'PRESENTE' || a.status === 'JUSTIFICADO').length;
+      const attendanceRate = totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 100;
+
+      return {
+        id: st.id,
+        name: st.name,
+        nickname: (st as any).nickname || st.name.split(' ')[0],
+        document: (st as any).document || null,
+        documentType: (st as any).documentType || 'CPF',
+        email: st.email,
+        createdAt: st.createdAt,
+        classes: st.enrollments.map((e) => ({
+          classId: e.class.id,
+          classCode: e.class.code,
+          courseName: e.class.course?.name || 'Treinamento Técnico',
+        })),
+        totalActivities,
+        averageGrade,
+        attendanceRate,
+      };
+    });
+  }
+
   // ⚡ LISTAR ALUNOS MATRICULADOS EM UMA TURMA ESPECÍFICA (Resiliente a UUID e Code)
   async listClassStudents(classId: string) {
     const targetClass = await this.prisma.class.findFirst({

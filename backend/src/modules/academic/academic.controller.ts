@@ -428,4 +428,10 @@ export class AcademicController {
   async getStudentReport(@Param('userId') userId: string) {
     return this.academicService.getStudentReport(userId);
   }
+  
+  @Get('students')
+  @UseGuards(AuthGuard('jwt'))
+  async listAllStudents(@Query('search') search?: string) {
+    return this.academicService.listAllStudents(search);
+  }
 }

@@ -19,6 +19,7 @@ import { FullPedagogicalDossierModal } from './FullPedagogicalDossierModal';
 import { ExamMonitorModal } from './ExamMonitorModal';
 import { ContentManager } from './ContentManager';
 import { BackupManager } from './BackupManager';
+import { StudentsManager } from './StudentsManager';
 import { ShieldCheck } from 'lucide-react';
 import { ActivitySavedModal } from '../../components/modals/ActivitySavedModal';
 import {
@@ -58,7 +59,7 @@ import {
 } from 'lucide-react';
 
 type TabType = 'dashboard' | 'academic' | 'quizzes';
-type AcademicSubTab = 'institutions' | 'courses' | 'subjects' | 'rooms' | 'classes' | 'history' | 'backup';
+type AcademicSubTab = 'institutions' | 'courses' | 'subjects' | 'rooms' | 'classes' | 'students' | 'history' | 'backup';
 type ActivityFilter = 'ALL' | 'QUIZ_INTERATIVO' | 'AVALIACAO' | 'ATIVIDADE';
 
 interface TeamItem {
@@ -75,7 +76,7 @@ export const TeacherDashboard: React.FC = () => {
   // Lê a sub-aba da URL ou do sessionStorage
   const getInitialSubTab = (): AcademicSubTab => {
     const urlSubTab = searchParams.get('subtab') as AcademicSubTab;
-    const validSubTabs: AcademicSubTab[] = ['institutions', 'courses', 'subjects', 'rooms', 'classes', 'history', 'backup'];
+    const validSubTabs: AcademicSubTab[] = ['institutions', 'courses', 'subjects', 'rooms', 'classes', 'students', 'history', 'backup'];
     if (urlSubTab && validSubTabs.includes(urlSubTab)) return urlSubTab;
 
     const storedSub = sessionStorage.getItem('@MyClassPluss:academicSubTab') as AcademicSubTab;
@@ -337,7 +338,6 @@ export const TeacherDashboard: React.FC = () => {
 
     const socket = getSocket();
     
-    // Leitura directa e segura da questão 'q' a ser lançada
     socket.emit('launch_question', {
       classId: activeClassId,
       quizId: quiz.id,
@@ -391,7 +391,7 @@ export const TeacherDashboard: React.FC = () => {
         imageUrl: item.imageUrl || null,
         justification: item.justification || '',
         sliderConfig: item.sliderConfig || null,
-        matchingPairs: item.matchingPairs || null, // 👈 Certifique-se de que este campo está presente
+        matchingPairs: item.matchingPairs || null,
         options: (item.options || []).map((opt: any, oIdx: number) => ({
           id: String(opt.id || `opt_${idx}_${oIdx}`),
           text: opt.text || '',
@@ -418,7 +418,6 @@ export const TeacherDashboard: React.FC = () => {
       return;
     }
 
-    // MODALIDADE QUIZ GAMIFICADO (Arena de Telão)
     setShowPodium(false);
     setQuizFinished(false);
     setQuizResults(null);
@@ -557,34 +556,6 @@ export const TeacherDashboard: React.FC = () => {
     } finally {
       setLoadingReport(false);
     }
-  };
-
-  const handleOpenDossier = async (customClassId?: string, customQuizId?: string) => {
-    const targetClassId = customClassId || activeClassId;
-    const targetQuiz = customQuizId
-      ? quizzesList.find((q) => q.id === customQuizId)
-      : selectedQuiz;
-
-    if (targetClassId && targetQuiz) {
-      setSelectedQuiz(targetQuiz);
-      try {
-        const res = await api.get(
-          `/academic/evaluations/${targetQuiz.id}/class/${targetClassId}/dossier`
-        );
-        if (res.data && Array.isArray(res.data) && res.data.length > 0) {
-          setQuizResults({
-            leaderboard: res.data,
-            isTeamMode: isTeamModeActive,
-          });
-        }
-      } catch (err) {
-        console.warn('Dossiê carregando dados em memória:', err);
-      }
-    }
-
-    setIsExamMonitorOpen(false);
-    setIsArenaOpen(false);
-    setIsDossierModalOpen(true);
   };
 
   const normalizeType = (t?: string) => {
@@ -846,6 +817,18 @@ export const TeacherDashboard: React.FC = () => {
                 <GraduationCap className="w-4 h-4" />
                 <span>Turmas</span>
               </button>
+              
+              <button
+                onClick={() => handleSubTabChange('students')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  academicSubTab === 'students'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Alunos</span>
+              </button>
 
               <button
                 onClick={() => handleSubTabChange('backup')}
@@ -878,6 +861,7 @@ export const TeacherDashboard: React.FC = () => {
               {academicSubTab === 'subjects' && <SubjectsManager />}
               {academicSubTab === 'rooms' && <RoomsManager />}
               {academicSubTab === 'classes' && <ClassesManager />}
+              {academicSubTab === 'students' && <StudentsManager />}
               {academicSubTab === 'backup' && <BackupManager />}
               {academicSubTab === 'history' && <SessionHistory />}
             </div>
@@ -962,8 +946,16 @@ export const TeacherDashboard: React.FC = () => {
                           <strong className="text-indigo-300 truncate block">{activeClassData.modules?.[0]?.subject?.name || 'Geral'}</strong>
                         </div>
                         <div className="bg-slate-900 p-2.5 rounded-xl border border-slate-800">
-                          <span className="text-[10px] text-slate-400 block">Ambiente Físico</span>
-                          <strong className="text-amber-300 truncate block">{activeClassData.modules?.[0]?.room || 'Não informado'}</strong>
+                          <span className="text-[10px] text-slate-400 block">Período da Disciplina</span>
+                          <strong className="text-amber-300 truncate block" title="Data de Início e Término">
+                            {activeClassData.modules?.[0]?.startDate && activeClassData.modules?.[0]?.endDate ? (
+                              `${new Date(activeClassData.modules[0].startDate).toLocaleDateString('pt-BR')} a ${new Date(activeClassData.modules[0].endDate).toLocaleDateString('pt-BR')}`
+                            ) : activeClassData?.startDate && activeClassData?.endDate ? (
+                              `${new Date(activeClassData.startDate).toLocaleDateString('pt-BR')} a ${new Date(activeClassData.endDate).toLocaleDateString('pt-BR')}`
+                            ) : (
+                              'Período não definido'
+                            )}
+                          </strong>
                         </div>
                         <div className="bg-slate-900 p-2.5 rounded-xl border border-slate-800">
                           <span className="text-[10px] text-slate-400 block">Horário / Turno</span>
