@@ -26,13 +26,13 @@ import {
   HelpCircle,
   KeyRound,
   WifiOff,
-  QrCode,
   LogIn,
-  UserPlus,
-  Lock,
   Edit2,
   Smile,
   IdCard,
+  CheckSquare,
+  ArrowRightLeft,
+  FileBadge,
 } from 'lucide-react';
 
 interface QuestionOptionItem {
@@ -41,6 +41,12 @@ interface QuestionOptionItem {
   color?: string;
   isCorrect?: boolean;
   originalIndex?: number;
+}
+
+interface MatchingPairItem {
+  id: string;
+  left: string;
+  right: string;
 }
 
 interface QuestionData {
@@ -57,6 +63,7 @@ interface QuestionData {
   durationMinutes?: number;
   options?: QuestionOptionItem[];
   sliderConfig?: any;
+  matchingPairs?: any;
   questions?: any[];
 }
 
@@ -66,8 +73,45 @@ interface TeamInfo {
   color: string;
 }
 
+type DocumentType = 'CPF' | 'REGISTRATION';
+
 const SESSION_KEY = '@MyClassPluss:student_session';
 const SAVED_DOC_KEY = '@MyClassPluss:saved_doc';
+const SAVED_DOC_TYPE_KEY = '@MyClassPluss:saved_doc_type';
+
+// Validação matemática do algoritmo do CPF
+const isValidCpf = (rawCpf: string): boolean => {
+  const cpf = rawCpf.replace(/\D/g, '');
+  if (cpf.length !== 11) return false;
+  if (/^(\d)\1{10}$/.test(cpf)) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    sum += parseInt(cpf.charAt(i), 10) * (10 - i);
+  }
+  let rev = 11 - (sum % 11);
+  if (rev === 10 || rev === 11) rev = 0;
+  if (rev !== parseInt(cpf.charAt(9), 10)) return false;
+
+  sum = 0;
+  for (let i = 0; i < 10; i++) {
+    sum += parseInt(cpf.charAt(i), 10) * (11 - i);
+  }
+  rev = 11 - (sum % 11);
+  if (rev === 10 || rev === 11) rev = 0;
+  if (rev !== parseInt(cpf.charAt(10), 10)) return false;
+
+  return true;
+};
+
+// Máscara dinâmica de CPF
+const formatCpfMask = (value: string): string => {
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
+  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
+  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+};
 
 const parseSliderConfig = (rawConfig: any) => {
   if (!rawConfig) return { min: 0, max: 100, target: 50, tolerance: 0, step: 1, unit: '' };
@@ -91,14 +135,6 @@ const shuffleArray = <T,>(array: T[]): T[] => {
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  if (
-    shuffled.length > 1 &&
-    shuffled.every((item: any, idx) => item.originalIndex === idx)
-  ) {
-    const temp = shuffled[0];
-    shuffled[0] = shuffled[1];
-    shuffled[1] = temp;
   }
   return shuffled;
 };
@@ -137,11 +173,19 @@ export const StudentJoin: React.FC = () => {
     return Boolean(rawCode && rawCode.trim().length > 0);
   });
 
-  // ⚡ Campos de identificação do aluno com recuperação de memórias anteriores
+  // Campos de identificação do aluno
   const [name, setName] = useState(() => localStorage.getItem('@MyClassPluss:studentName') || '');
   const [nickname, setNickname] = useState('');
+
+  // Identificador canônico rígido
+  const [docType, setDocType] = useState<DocumentType>(() => {
+    const savedType = localStorage.getItem(SAVED_DOC_TYPE_KEY) as DocumentType;
+    return savedType === 'REGISTRATION' ? 'REGISTRATION' : 'CPF';
+  });
+
   const [document, setDocument] = useState(() => {
-    return localStorage.getItem('@MyClassPluss:studentDocument') || localStorage.getItem(SAVED_DOC_KEY) || '';
+    const saved = localStorage.getItem('@MyClassPluss:studentDocument') || localStorage.getItem(SAVED_DOC_KEY) || '';
+    return saved;
   });
 
   const [studentUser, setStudentUser] = useState(() => {
@@ -155,6 +199,7 @@ export const StudentJoin: React.FC = () => {
             name: parsed.name || parsed.userName || 'Aluno',
             nickname: parsed.nickname || parsed.name || parsed.userName || 'Aluno',
             document: parsed.document || parsed.email || '',
+            documentType: parsed.documentType || 'CPF',
           };
         }
       } catch (e) {}
@@ -168,6 +213,7 @@ export const StudentJoin: React.FC = () => {
           name: pSaved.name || pSaved.userName || 'Aluno',
           nickname: pSaved.nickname || pSaved.name || 'Aluno',
           document: pSaved.document || pSaved.email || '',
+          documentType: pSaved.documentType || 'CPF',
         };
       } catch (e) {}
     }
@@ -190,10 +236,18 @@ export const StudentJoin: React.FC = () => {
   const [roundResult, setRoundResult] = useState<any>(null);
   const [myRankInfo, setMyRankInfo] = useState<any>(null);
 
+  // Estados das Respostas
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
+  const [selectedMultiOptions, setSelectedMultiOptions] = useState<number[]>([]);
   const [textAnswer, setTextAnswer] = useState<string>('');
   const [sliderVal, setSliderVal] = useState<number>(50);
   const [puzzleItems, setPuzzleItems] = useState<QuestionOptionItem[]>([]);
+
+  // Estados de Associação (MATCHING)
+  const [matchingLeftItems, setMatchingLeftItems] = useState<{ id: string; text: string }[]>([]);
+  const [matchingRightItems, setMatchingRightItems] = useState<{ id: string; text: string }[]>([]);
+  const [selectedLeftId, setSelectedLeftId] = useState<string | null>(null);
+  const [pairedMatches, setPairedMatches] = useState<{ [leftId: string]: string }>({});
 
   const [showLibraryModal, setShowLibraryModal] = useState<boolean>(false);
 
@@ -227,7 +281,12 @@ export const StudentJoin: React.FC = () => {
     setMyRankInfo(null);
     setHasAnswered(false);
     setSelectedOption(null);
+    setSelectedMultiOptions([]);
     setTextAnswer('');
+    setPairedMatches({});
+    setSelectedLeftId(null);
+    setMatchingLeftItems([]);
+    setMatchingRightItems([]);
   };
 
   useEffect(() => {
@@ -267,6 +326,53 @@ export const StudentJoin: React.FC = () => {
     };
   }, [studentUser]);
 
+  // AUTO-REPARO RESILIENTE PARA SMARTPHONES (POCO/XIAOMI/SAMSUNG)
+  useEffect(() => {
+    if (!currentQuestion || currentQuestion.type !== 'MATCHING' || roundFinished) return;
+
+    if (matchingLeftItems.length > 0 && matchingRightItems.length > 0) return;
+
+    let rawPairs: any[] = [];
+    if (currentQuestion.matchingPairs) {
+      try {
+        rawPairs = typeof currentQuestion.matchingPairs === 'string'
+          ? JSON.parse(currentQuestion.matchingPairs)
+          : currentQuestion.matchingPairs;
+      } catch (e) {
+        rawPairs = [];
+      }
+    }
+
+    if ((!rawPairs || rawPairs.length === 0) && currentQuestion.options && currentQuestion.options.length > 0) {
+      rawPairs = currentQuestion.options.map((opt: any, idx: number) => {
+        if (opt.left && opt.right) {
+          return { id: String(opt.id || idx + 1), left: opt.left, right: opt.right };
+        }
+        const text = opt.text || '';
+        const parts = text.includes('⇄') ? text.split('⇄') : text.split(':');
+        return {
+          id: String(opt.id || idx + 1),
+          left: parts[0]?.trim() || `Item ${idx + 1}`,
+          right: parts[1]?.trim() || `Definição ${idx + 1}`,
+        };
+      });
+    }
+
+    if (Array.isArray(rawPairs) && rawPairs.length > 0) {
+      const lefts = rawPairs.map((p, idx) => ({
+        id: String(p.id || idx + 1),
+        text: String(p.left || `Item ${idx + 1}`).trim(),
+      }));
+      const rights = rawPairs.map((p, idx) => ({
+        id: String(p.id || idx + 1),
+        text: String(p.right || `Definição ${idx + 1}`).trim(),
+      }));
+
+      setMatchingLeftItems(lefts);
+      setMatchingRightItems(shuffleArray(rights));
+    }
+  }, [currentQuestion, matchingLeftItems.length, matchingRightItems.length, roundFinished]);
+
   useEffect(() => {
     const activeRoomKey = pinCode || classId || classCodeInput;
     if (!studentUser || !activeRoomKey) return;
@@ -287,6 +393,7 @@ export const StudentJoin: React.FC = () => {
         userName: studentUser.name,
         nickname: studentUser.nickname || studentUser.name,
         document: studentUser.document,
+        documentType: studentUser.documentType || 'CPF',
         role: 'ALUNO',
         teamId: myTeam?.id,
         teamName: myTeam?.name,
@@ -303,9 +410,6 @@ export const StudentJoin: React.FC = () => {
     const handleDisconnect = () => {
       setIsReconnecting(true);
     };
-
-    socket.on('connect', handleConnect);
-    socket.on('disconnect', handleDisconnect);
 
     const handleJoinError = (data: { message: string }) => {
       setError(data.message || 'Erro ao ingressar na sala.');
@@ -378,19 +482,25 @@ export const StudentJoin: React.FC = () => {
         return;
       }
 
+      const quizKey = data.quizId || 'current_quiz';
+      const answeredKey = `@MyClassPluss:answered_${quizKey}_${data.questionIndex}`;
+      
+      try {
+        localStorage.removeItem(answeredKey);
+      } catch (e) {}
+
       setRoundFinished(false);
       setRoundResult(null);
       setMyRankInfo(null);
+      setHasAnswered(false);
       setSelectedOption(null);
+      setSelectedMultiOptions([]);
       setTextAnswer('');
-
-      const quizKey = data.quizId || 'current_quiz';
-      const answeredKey = `@MyClassPluss:answered_${quizKey}_${data.questionIndex}`;
-      const alreadyVoted = localStorage.getItem(answeredKey) === 'true';
-      setHasAnswered(alreadyVoted);
+      setPairedMatches({});
+      setSelectedLeftId(null);
 
       setCurrentQuestion(data);
-      setCountdown(Number(data.timeLimitSeconds) || 30);
+      setCountdown(Number(data.timeLimitSeconds) || 60);
 
       if (data.sliderConfig || data.type === 'SLIDER') {
         const conf = parseSliderConfig(data.sliderConfig);
@@ -402,6 +512,73 @@ export const StudentJoin: React.FC = () => {
         setPuzzleItems(shuffleArray(mappedItems));
       } else {
         setPuzzleItems([]);
+      }
+
+      if (data.type === 'MATCHING') {
+        const parsePairs = (source: any): any[] => {
+          if (!source) return [];
+          let list = source;
+          if (typeof source === 'string') {
+            try {
+              list = JSON.parse(source);
+            } catch (e) {
+              list = [];
+            }
+          }
+          if (Array.isArray(list) && list.length > 0) {
+            return list.map((p: any, idx: number) => ({
+              id: String(p.id || idx + 1),
+              left: String(p.left || p.termo || `Item ${idx + 1}`).trim(),
+              right: String(p.right || p.definicao || `Definição ${idx + 1}`).trim(),
+            }));
+          }
+          return [];
+        };
+
+        const applyPairs = (pairs: any[]) => {
+          if (pairs.length > 0) {
+            const lefts = pairs.map((p) => ({ id: p.id, text: p.left }));
+            const rights = pairs.map((p) => ({ id: p.id, text: p.right }));
+            setMatchingLeftItems(lefts);
+            setMatchingRightItems(shuffleArray(rights));
+          } else {
+            setMatchingLeftItems([]);
+            setMatchingRightItems([]);
+          }
+        };
+
+        let resolvedPairs = parsePairs(data.matchingPairs);
+
+        if (resolvedPairs.length === 0 && data.options && data.options.length > 0) {
+          resolvedPairs = data.options.map((opt: any, idx: number) => {
+            if (opt.left && opt.right) {
+              return { id: String(opt.id || idx + 1), left: opt.left, right: opt.right };
+            }
+            const text = opt.text || '';
+            const parts = text.includes('⇄') ? text.split('⇄') : text.split(':');
+            return {
+              id: String(opt.id || idx + 1),
+              left: parts[0]?.trim() || `Item ${idx + 1}`,
+              right: parts[1]?.trim() || `Definição ${idx + 1}`,
+            };
+          });
+        }
+
+        if (resolvedPairs.length > 0) {
+          applyPairs(resolvedPairs);
+        } else if (data.quizId) {
+          api.get(`/quizzes/${data.quizId}`).then((res) => {
+            const qFromApi = res.data?.questions?.[data.questionIndex] || 
+                             res.data?.questions?.find((item: any) => item.id === data.questionId);
+            if (qFromApi) {
+              const apiPairs = parsePairs(qFromApi.matchingPairs);
+              applyPairs(apiPairs);
+            }
+          }).catch(() => {});
+        }
+      } else {
+        setMatchingLeftItems([]);
+        setMatchingRightItems([]);
       }
     };
 
@@ -451,28 +628,57 @@ export const StudentJoin: React.FC = () => {
     return () => clearInterval(timer);
   }, [currentQuestion, roundFinished, countdown]);
 
-  // ⚡ Fluxo Unificado de Entrada (com gravação persistente imediata para o Boletim)
+  const handleDocumentChange = (val: string) => {
+    if (docType === 'CPF') {
+      setDocument(formatCpfMask(val));
+    } else {
+      setDocument(val.toUpperCase());
+    }
+  };
+
+  const handleSwitchDocType = (type: DocumentType) => {
+    setDocType(type);
+    localStorage.setItem(SAVED_DOC_TYPE_KEY, type);
+    setDocument('');
+    setError('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setLoading(true);
 
     const cleanInputCode = classCodeInput.trim().toUpperCase();
-    const cleanDoc = document.trim().replace(/\D/g, '');
-    const cleanFullName = name.trim();
+    const cleanFullName = name.trim().replace(/\s+/g, ' ');
     const cleanNick = (nickname.trim() || cleanFullName.split(' ')[0] || 'Aluno').trim();
 
     if (!cleanInputCode) {
       setError('Por favor, informe o PIN da atividade ou o Código da Turma.');
-      setLoading(false);
       return;
     }
 
-    if (!cleanFullName) {
-      setError('Por favor, informe seu Nome Completo para registro oficial.');
-      setLoading(false);
+    if (!cleanFullName || cleanFullName.split(' ').length < 2) {
+      setError('Por favor, informe seu Nome Completo (Nome e Sobrenome) para registro oficial.');
       return;
     }
+
+    let canonicalDoc = '';
+    if (docType === 'CPF') {
+      const cleanCpfDigits = document.replace(/\D/g, '');
+      if (!isValidCpf(cleanCpfDigits)) {
+        setError('O número de CPF informado é inválido. Digite os 11 dígitos corretamente.');
+        return;
+      }
+      canonicalDoc = cleanCpfDigits;
+    } else {
+      const cleanRegistration = document.trim().toUpperCase();
+      if (!cleanRegistration || cleanRegistration.length < 3) {
+        setError('Por favor, informe uma Matrícula Funcional válida (mínimo de 3 caracteres).');
+        return;
+      }
+      canonicalDoc = cleanRegistration;
+    }
+
+    setLoading(true);
 
     try {
       let resolvedClassId = classId;
@@ -483,12 +689,17 @@ export const StudentJoin: React.FC = () => {
         setPinCode(cleanInputCode);
       }
 
+      const emailIdent = `${canonicalDoc.toLowerCase()}@aluno.myclasspluss.com`;
+
       const res = await api.post('/auth/student-join', {
         name: cleanFullName,
         nickname: cleanNick,
-        email: cleanDoc ? `${cleanDoc}@aluno.myclasspluss.com` : `${Date.now()}@aluno.myclasspluss.com`,
-        document: cleanDoc || undefined,
-        password: '123456',
+        email: emailIdent,
+        document: canonicalDoc,
+        documentType: docType,
+        cpf: docType === 'CPF' ? canonicalDoc : undefined,
+        registration: docType === 'REGISTRATION' ? canonicalDoc : undefined,
+        password: 'student_access_pwd',
         classId: resolvedClassId || undefined,
         pinCode: resolvedPin || undefined,
         isNewStudent: true,
@@ -497,10 +708,11 @@ export const StudentJoin: React.FC = () => {
           data: {
             token: 'guest_token_' + Date.now(),
             user: {
-              id: cleanDoc || `student_${Date.now()}`,
+              id: canonicalDoc,
               name: cleanFullName,
               nickname: cleanNick,
-              document: cleanDoc,
+              document: canonicalDoc,
+              documentType: docType,
             }
           }
         };
@@ -511,23 +723,19 @@ export const StudentJoin: React.FC = () => {
       }
 
       const generatedUser = {
-        id: String(res.data?.user?.id || cleanDoc || `std_${Date.now()}`),
+        id: String(res.data?.user?.id || canonicalDoc),
         name: cleanFullName,
         nickname: cleanNick,
-        document: cleanDoc,
+        document: canonicalDoc,
+        documentType: docType,
       };
 
-      // ⚡⚡ GRAVAÇÃO MULTI-CHAVE: Garante que o StudentAcademicPortal sempre ache o aluno
-      if (cleanDoc) {
-        localStorage.setItem(SAVED_DOC_KEY, cleanDoc);
-        localStorage.setItem('@MyClassPluss:studentDocument', cleanDoc);
-        localStorage.setItem('studentDocument', cleanDoc);
-      }
+      localStorage.setItem(SAVED_DOC_KEY, canonicalDoc);
+      localStorage.setItem(SAVED_DOC_TYPE_KEY, docType);
+      localStorage.setItem('@MyClassPluss:studentDocument', canonicalDoc);
       localStorage.setItem('@MyClassPluss:studentName', cleanFullName);
-      localStorage.setItem('studentName', cleanFullName);
       localStorage.setItem('@MyClassPluss:studentId', generatedUser.id);
       localStorage.setItem('@MyClassPluss:user', JSON.stringify(generatedUser));
-      localStorage.setItem('user', JSON.stringify(generatedUser));
 
       const generatedSessionId = `student_${generatedUser.id}_${Date.now()}`;
       sessionStorage.setItem('@MyClassPluss:studentSessionId', generatedSessionId);
@@ -544,6 +752,7 @@ export const StudentJoin: React.FC = () => {
         name: generatedUser.name,
         nickname: generatedUser.nickname,
         document: generatedUser.document,
+        documentType: generatedUser.documentType,
         classId: resolvedClassId,
         pinCode: resolvedPin,
       };
@@ -563,6 +772,7 @@ export const StudentJoin: React.FC = () => {
         userName: generatedUser.name,
         nickname: generatedUser.nickname,
         document: generatedUser.document,
+        documentType: generatedUser.documentType,
         role: 'ALUNO',
       });
 
@@ -596,6 +806,114 @@ export const StudentJoin: React.FC = () => {
       userName: studentUser.name,
       selectedOptionIndex: index,
       isCorrect,
+      timeRemaining: countdown,
+      teamId: myTeam?.id || null,
+    });
+  };
+
+  const handleToggleMultiSelect = (index: number) => {
+    if (hasAnswered || roundFinished) return;
+    setSelectedMultiOptions((prev) =>
+      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index]
+    );
+  };
+
+  const handleSendMultiSelectAnswer = () => {
+    if (hasAnswered || roundFinished || !studentUser || !currentQuestion) return;
+    if (selectedMultiOptions.length === 0) {
+      alert('Selecione pelo menos uma opção antes de enviar.');
+      return;
+    }
+
+    setHasAnswered(true);
+    const quizKey = currentQuestion?.quizId || 'current_quiz';
+    localStorage.setItem(`@MyClassPluss:answered_${quizKey}_${currentQuestion.questionIndex}`, 'true');
+
+    const correctIndexes = (currentQuestion.options || [])
+      .map((opt, idx) => (opt.isCorrect ? idx : -1))
+      .filter((idx) => idx !== -1);
+
+    const isFullyCorrect =
+      correctIndexes.length === selectedMultiOptions.length &&
+      correctIndexes.every((idx) => selectedMultiOptions.includes(idx));
+
+    const socket = getSocket();
+    socket.emit('submit_answer', {
+      roomKey: pinCode || classId || classCodeInput,
+      classId,
+      pinCode,
+      questionId: currentQuestion.questionId || 'q1',
+      questionIndex: currentQuestion.questionIndex || 0,
+      userId: String(studentUser.id),
+      userName: studentUser.name,
+      selectedOptionsIndexes: selectedMultiOptions,
+      isCorrect: isFullyCorrect,
+      timeRemaining: countdown,
+      teamId: myTeam?.id || null,
+    });
+  };
+
+  const handleSelectMatchingLeft = (id: string) => {
+    if (hasAnswered || roundFinished) return;
+    setSelectedLeftId((prev) => (prev === id ? null : id));
+  };
+
+  const handleSelectMatchingRight = (rightId: string) => {
+    if (hasAnswered || roundFinished || !selectedLeftId) return;
+
+    setPairedMatches((prev) => {
+      const next = { ...prev };
+      Object.keys(next).forEach((k) => {
+        if (next[k] === rightId) delete next[k];
+      });
+      next[selectedLeftId] = rightId;
+      return next;
+    });
+
+    setSelectedLeftId(null);
+  };
+
+  const handleRemoveMatchingPair = (leftId: string) => {
+    if (hasAnswered || roundFinished) return;
+    setPairedMatches((prev) => {
+      const next = { ...prev };
+      delete next[leftId];
+      return next;
+    });
+  };
+
+  const handleSendMatchingAnswer = () => {
+    if (hasAnswered || roundFinished || !studentUser || !currentQuestion) return;
+
+    const totalExpected = matchingLeftItems.length;
+    const pairedCount = Object.keys(pairedMatches).length;
+
+    if (pairedCount < totalExpected) {
+      if (!window.confirm(`Você conectou ${pairedCount} de ${totalExpected} pares. Deseja enviar assim mesmo?`)) {
+        return;
+      }
+    }
+
+    setHasAnswered(true);
+    const quizKey = currentQuestion?.quizId || 'current_quiz';
+    localStorage.setItem(`@MyClassPluss:answered_${quizKey}_${currentQuestion.questionIndex}`, 'true');
+
+    const correctPairs = Object.entries(pairedMatches).filter(([leftId, rightId]) => leftId === rightId).length;
+    const isFullyCorrect = correctPairs === totalExpected;
+
+    const socket = getSocket();
+    socket.emit('submit_answer', {
+      roomKey: pinCode || classId || classCodeInput,
+      classId,
+      pinCode,
+      questionId: currentQuestion.questionId || 'q1',
+      questionIndex: currentQuestion.questionIndex || 0,
+      userId: String(studentUser.id),
+      userName: studentUser.name,
+      matchingPairsAnswer: pairedMatches,
+      correctPairsCount: correctPairs,
+      totalPairsCount: totalExpected,
+      isCorrect: isFullyCorrect,
       timeRemaining: countdown,
       teamId: myTeam?.id || null,
     });
@@ -691,7 +1009,7 @@ export const StudentJoin: React.FC = () => {
     });
   };
 
-  // 1. Formulário de Entrada do Aluno
+  // 1. Formulário de Entrada do Aluno com Trava Canônica
   if (!studentUser) {
     return (
       <div className="flex min-h-screen items-center justify-center p-4 bg-slate-950 font-sans">
@@ -707,7 +1025,7 @@ export const StudentJoin: React.FC = () => {
             />
             <div>
               <h1 className="text-xl font-black text-white">Entrar na Atividade</h1>
-              <p className="text-xs text-slate-400">Preencha seus dados para participar da sessão</p>
+              <p className="text-xs text-slate-400">Identificação institucional única do aluno</p>
             </div>
           </div>
 
@@ -718,8 +1036,8 @@ export const StudentJoin: React.FC = () => {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            {/* ⚡ CAMPO PIN DA SESSÃO OU CÓDIGO DA TURMA */}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {/* PIN OU TURMA */}
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
@@ -761,10 +1079,10 @@ export const StudentJoin: React.FC = () => {
               />
             </div>
 
-            {/* ⚡ CAMPO: NOME COMPLETO OFICIAL */}
+            {/* NOME COMPLETO */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1">
-                Nome Completo (Registro Oficial) *
+                Nome Completo (Conforme Lista de Presença) *
               </label>
               <input
                 type="text"
@@ -777,11 +1095,11 @@ export const StudentJoin: React.FC = () => {
               />
             </div>
 
-            {/* ⚡ CAMPO: APELIDO / NICKNAME (EXIBIDO NO TELÃO) */}
+            {/* APELIDO / TELÃO */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1.5">
                 <Smile className="w-3.5 h-3.5 text-amber-400" />
-                <span>Apelido / Nickname (Aparecerá no Telão) *</span>
+                <span>Apelido no Telão (Gamificação) *</span>
               </label>
               <input
                 type="text"
@@ -793,29 +1111,65 @@ export const StudentJoin: React.FC = () => {
               />
             </div>
 
-            {/* ⚡ CAMPO: CPF OU MATRÍCULA FUNCIONAL */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1.5">
-                <IdCard className="w-3.5 h-3.5 text-emerald-400" />
-                <span>CPF ou Matrícula Funcional *</span>
-              </label>
+            {/* SELETOR CANÔNICO: CPF vs MATRÍCULA FUNCIONAL */}
+            <div className="bg-slate-950 p-3.5 rounded-2xl border border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                  <IdCard className="w-4 h-4 text-emerald-400" />
+                  <span>Documento Institucional Único *</span>
+                </span>
+                
+                {/* TOGGLE/RADIO DE DOCUMENTO */}
+                <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchDocType('CPF')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer uppercase ${
+                      docType === 'CPF'
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    CPF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchDocType('REGISTRATION')}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition-all cursor-pointer uppercase ${
+                      docType === 'REGISTRATION'
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Matrícula
+                  </button>
+                </div>
+              </div>
+
               <input
                 type="text"
                 required
                 value={document}
-                onChange={(e) => setDocument(e.target.value)}
-                placeholder="Ex: 0023419 ou 000.000.000-00"
-                className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none transition-colors font-mono"
+                onChange={(e) => handleDocumentChange(e.target.value)}
+                maxLength={docType === 'CPF' ? 14 : 20}
+                placeholder={docType === 'CPF' ? '000.000.000-00' : 'Ex: MAT-84920 ou 049219'}
+                className="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none transition-colors font-mono font-bold tracking-wider"
               />
-              <span className="text-[10px] text-slate-500 mt-1 block">
-                Usado pelo instrutor para atribuir sua nota à turma oficial.
+
+              <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                <FileBadge className="w-3 h-3 text-slate-500 shrink-0" />
+                <span>
+                  {docType === 'CPF'
+                    ? 'Obrigatório 11 dígitos válidos para unificar seu histórico escolar.'
+                    : 'Código funcional da empresa fornecido no crachá ou ordem de treinamento.'}
+                </span>
               </span>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full bg-blue-600 hover:bg-blue-500 transition-all py-3.5 rounded-xl font-black text-white shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 mt-5 disabled:opacity-50 cursor-pointer text-sm active:scale-95 uppercase tracking-wider"
+              className="w-full bg-blue-600 hover:bg-blue-500 transition-all py-3.5 rounded-xl font-black text-white shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 mt-4 disabled:opacity-50 cursor-pointer text-sm active:scale-95 uppercase tracking-wider"
             >
               {loading ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
@@ -826,10 +1180,11 @@ export const StudentJoin: React.FC = () => {
                 </>
               )}
             </button>
+
             <button
               type="button"
               onClick={() => navigate('/student/portal')}
-              className="w-full mt-3 py-2.5 bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full mt-2 py-2.5 bg-slate-900/80 hover:bg-slate-800 text-slate-300 border border-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <GraduationCap className="w-4 h-4 text-blue-400" />
               <span>Consultar Meu Histórico Escolar & Boletim</span>
@@ -893,6 +1248,15 @@ export const StudentJoin: React.FC = () => {
             .sort((a, b) => (a.originalIndex ?? 0) - (b.originalIndex ?? 0))
             .map((o, i) => `${i + 1}º: ${o.text}`)
             .join(' → ')
+        : currentQuestion?.type === 'MULTI_SELECT'
+        ? (currentQuestion.options || [])
+            .filter((o) => o.isCorrect)
+            .map((o) => o.text)
+            .join(' • ')
+        : currentQuestion?.type === 'MATCHING'
+        ? (currentQuestion.matchingPairs || [])
+            .map((p: any) => `${p.left} ⇄ ${p.right}`)
+            .join(' | ')
         : correctOptionObj?.text;
 
     return (
@@ -932,7 +1296,7 @@ export const StudentJoin: React.FC = () => {
                 <span className="text-[10px] font-bold text-amber-400 uppercase flex items-center gap-1">
                   <HelpCircle className="w-3.5 h-3.5" /> Gabarito / Resposta Correta:
                 </span>
-                <p className="text-xs font-bold text-white">
+                <p className="text-xs font-bold text-white break-words">
                   {currentQuestion?.type === 'SLIDER'
                     ? `O valor alvo era ${parseSliderConfig(currentQuestion.sliderConfig).target} ${parseSliderConfig(currentQuestion.sliderConfig).unit}`
                     : correctTextAnswer || 'Consulte o telão para ver a explicação.'}
@@ -1069,6 +1433,7 @@ export const StudentJoin: React.FC = () => {
           </div>
         ) : (
           <div className="my-auto">
+            {/* 🧩 PUZZLE / ORDENAÇÃO */}
             {currentQuestion.type === 'PUZZLE' && (
               <div className="space-y-4">
                 <div className="text-center">
@@ -1118,6 +1483,147 @@ export const StudentJoin: React.FC = () => {
               </div>
             )}
 
+            {/* ☑ MULTI_SELECT (MÚLTIPLA SELEÇÃO DE OPÇÕES) */}
+            {currentQuestion.type === 'MULTI_SELECT' && (
+              <div className="space-y-4">
+                <div className="text-center">
+                  <span className="text-xs font-black uppercase text-indigo-400 tracking-wider flex items-center justify-center gap-1.5">
+                    <CheckSquare className="w-4 h-4" />
+                    <span>Marque todas as opções corretas e confirme</span>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3.5">
+                  {(currentQuestion.options || []).map((opt, idx) => {
+                    const isSelected = selectedMultiOptions.includes(idx);
+                    const btnColors = [
+                      isSelected ? 'bg-red-600 ring-4 ring-red-400/60' : 'bg-red-950/60 border border-red-800/80 text-red-200',
+                      isSelected ? 'bg-blue-600 ring-4 ring-blue-400/60' : 'bg-blue-950/60 border border-blue-800/80 text-blue-200',
+                      isSelected ? 'bg-amber-500 ring-4 ring-amber-400/60 text-slate-950' : 'bg-amber-950/60 border border-amber-800/80 text-amber-200',
+                      isSelected ? 'bg-emerald-600 ring-4 ring-emerald-400/60' : 'bg-emerald-950/60 border border-emerald-800/80 text-emerald-200',
+                    ];
+                    const symbols = ['▲', '◆', '●', '■'];
+
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleToggleMultiSelect(idx)}
+                        className={`p-4 rounded-3xl flex flex-col items-center justify-center cursor-pointer transition-all active:scale-95 relative min-h-[140px] shadow-lg ${btnColors[idx % 4]}`}
+                      >
+                        <div className="absolute top-2.5 right-2.5">
+                          <div className={`w-5 h-5 rounded-md border flex items-center justify-center ${isSelected ? 'bg-white text-slate-950 border-white' : 'border-slate-500'}`}>
+                            {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                          </div>
+                        </div>
+                        <span className="text-3xl font-black mb-1">{symbols[idx % 4]}</span>
+                        <span className="text-xs sm:text-sm font-bold text-center line-clamp-2 px-1">
+                          {opt.text || `Opção ${idx + 1}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSendMultiSelectAnswer}
+                  className="w-full bg-emerald-600 hover:bg-emerald-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform mt-2"
+                >
+                  <Check className="w-5 h-5" />
+                  <span>Confirmar Seleção ({selectedMultiOptions.length} marcadas)</span>
+                </button>
+              </div>
+            )}
+
+            {/* ⇄ MATCHING (ASSOCIAÇÃO DE COLUNAS/PARES) */}
+            {currentQuestion.type === 'MATCHING' && (
+              <div className="space-y-3">
+                <div className="text-center">
+                  <span className="text-xs font-black uppercase text-teal-400 tracking-wider flex items-center justify-center gap-1.5">
+                    <ArrowRightLeft className="w-4 h-4" />
+                    <span>Toque na Coluna A e depois na Coluna B para associar</span>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 min-h-[160px] max-h-[48vh] overflow-y-auto p-1">
+                  <div className="space-y-2">
+                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna A</span>
+                    {matchingLeftItems.map((item, idx) => {
+                      const isPaired = Boolean(pairedMatches[item.id]);
+                      const isSelected = selectedLeftId === item.id;
+
+                      return (
+                        <div
+                          key={item.id}
+                          onClick={() => {
+                            if (isPaired) {
+                              handleRemoveMatchingPair(item.id);
+                            } else {
+                              handleSelectMatchingLeft(item.id);
+                            }
+                          }}
+                          className={`p-3 rounded-2xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-between ${
+                            isSelected
+                              ? 'bg-teal-500/30 border-teal-400 ring-2 ring-teal-400/50 text-white'
+                              : isPaired
+                              ? 'bg-teal-950/50 border-teal-600 text-teal-200'
+                              : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
+                          }`}
+                        >
+                          <span className="truncate pr-1">{item.text}</span>
+                          {isPaired ? (
+                            <span className="w-5 h-5 rounded-full bg-teal-500 text-slate-950 font-black text-[10px] flex items-center justify-center shrink-0">
+                              ✓
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-500 font-mono">#{idx + 1}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna B</span>
+                    {matchingRightItems.map((item) => {
+                      const pairedLeftKey = Object.keys(pairedMatches).find((k) => pairedMatches[k] === item.id);
+                      const isPaired = Boolean(pairedLeftKey);
+
+                      return (
+                        <div
+                          key={item.id}
+                          onClick={() => handleSelectMatchingRight(item.id)}
+                          className={`p-3 rounded-2xl border text-xs font-medium transition-all cursor-pointer flex items-center justify-between ${
+                            isPaired
+                              ? 'bg-teal-950/40 border-teal-600 text-teal-200 ring-1 ring-teal-500/30'
+                              : selectedLeftId
+                              ? 'bg-slate-900/90 border-teal-500/40 hover:bg-teal-950/30 text-white animate-pulse'
+                              : 'bg-slate-900 border-slate-800 text-slate-300'
+                          }`}
+                        >
+                          <span className="truncate pr-1">{item.text}</span>
+                          {isPaired && (
+                            <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSendMatchingAnswer}
+                  className="w-full bg-teal-600 hover:bg-teal-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-teal-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform mt-2"
+                >
+                  <Check className="w-5 h-5" />
+                  <span>Confirmar Associações ({Object.keys(pairedMatches).length}/{matchingLeftItems.length})</span>
+                </button>
+              </div>
+            )}
+
+            {/* VERDADEIRO OU FALSO */}
             {currentQuestion.type === 'TRUE_FALSE' && (() => {
               const tfOptions = currentQuestion.options || [];
               const trueIdx = tfOptions.findIndex((o) => o.text?.toLowerCase() === 'verdadeiro');
@@ -1148,6 +1654,7 @@ export const StudentJoin: React.FC = () => {
               );
             })()}
 
+            {/* RESPOSTA CURTA */}
             {currentQuestion.type === 'FAST_ANSWER' && (
               <form onSubmit={handleSendTextAnswer} className="space-y-4 bg-slate-900/90 border border-slate-800 p-6 rounded-3xl shadow-2xl">
                 <span className="text-xs font-bold text-blue-400 uppercase tracking-wider block text-center">
@@ -1172,6 +1679,7 @@ export const StudentJoin: React.FC = () => {
               </form>
             )}
 
+            {/* SLIDER NUMÉRICO */}
             {currentQuestion.type === 'SLIDER' && (() => {
               const conf = parseSliderConfig(currentQuestion.sliderConfig);
               return (
@@ -1210,6 +1718,7 @@ export const StudentJoin: React.FC = () => {
               );
             })()}
 
+            {/* MÚLTIPLA ESCOLHA TRADICIONAL (1 OPÇÃO) */}
             {currentQuestion.type === 'MULTIPLE_CHOICE' && (
               <div className="grid grid-cols-2 gap-3.5 h-[68vh]">
                 <button

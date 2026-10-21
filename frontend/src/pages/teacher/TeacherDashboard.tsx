@@ -20,6 +20,7 @@ import { ExamMonitorModal } from './ExamMonitorModal';
 import { ContentManager } from './ContentManager';
 import { BackupManager } from './BackupManager';
 import { ShieldCheck } from 'lucide-react';
+import { ActivitySavedModal } from '../../components/modals/ActivitySavedModal';
 import {
   PlusCircle,
   QrCode,
@@ -71,7 +72,7 @@ export const TeacherDashboard: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { theme } = useTheme();
 
-  // ⚡ LÊ A SUB-ABA TANTO DA URL QUANTO DO SESSIONSTORAGE (Evita reset repentino)
+  // Lê a sub-aba da URL ou do sessionStorage
   const getInitialSubTab = (): AcademicSubTab => {
     const urlSubTab = searchParams.get('subtab') as AcademicSubTab;
     const validSubTabs: AcademicSubTab[] = ['institutions', 'courses', 'subjects', 'rooms', 'classes', 'history', 'backup'];
@@ -90,7 +91,6 @@ export const TeacherDashboard: React.FC = () => {
 
   const [academicSubTab, setAcademicSubTabState] = useState<AcademicSubTab>(getInitialSubTab);
 
-  // Função controlada para trocar de sub-aba sem perder o estado
   const handleSubTabChange = (newSubTab: AcademicSubTab) => {
     setAcademicSubTabState(newSubTab);
     sessionStorage.setItem('@MyClassPluss:academicSubTab', newSubTab);
@@ -143,7 +143,7 @@ export const TeacherDashboard: React.FC = () => {
   const [filterOnlyCurrentDemand, setFilterOnlyCurrentDemand] = useState(true);
   const [selectedQuiz, setSelectedQuiz] = useState<any | null>(null);
 
-  // ⚡ Estado para armazenar o Dossiê Consolidado vindo da API
+  // Dossiê Consolidado vindo da API
   const [reportData, setReportData] = useState<any | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [loadingReport, setLoadingReport] = useState(false);
@@ -162,6 +162,20 @@ export const TeacherDashboard: React.FC = () => {
   const [quizFinished, setQuizFinished] = useState(false);
   const [quizResults, setQuizResults] = useState<any | null>(null);
   const [showPodium, setShowPodium] = useState(false);
+
+  // Estado do Modal de Atividade Salva
+  const [savedModalData, setSavedModalData] = useState<{
+    isOpen: boolean;
+    title: string;
+    type: string;
+    questionsCount: number;
+    quizId?: string;
+  }>({
+    isOpen: false,
+    title: '',
+    type: 'QUIZ_INTERATIVO',
+    questionsCount: 0,
+  });
 
   useEffect(() => {
     const fetchUserProfile = async () => {
@@ -273,7 +287,7 @@ export const TeacherDashboard: React.FC = () => {
       socket.off('answer_received_count', handleAnswerCount);
       socket.off('question_ended', handleQuestionEnded);
     };
-  }, [activeClassId, teacherName]);
+  }, [activeClassId, teacherName, activeClassData]);
 
   // Contagem regressiva oficial da pergunta
   useEffect(() => {
@@ -322,6 +336,8 @@ export const TeacherDashboard: React.FC = () => {
     setIsArenaOpen(true);
 
     const socket = getSocket();
+    
+    // Leitura directa e segura da questão 'q' a ser lançada
     socket.emit('launch_question', {
       classId: activeClassId,
       quizId: quiz.id,
@@ -337,6 +353,7 @@ export const TeacherDashboard: React.FC = () => {
       durationMinutes: Number(quiz.durationMinutes) || 45,
       options: q.options || [],
       sliderConfig: q.sliderConfig || null,
+      matchingPairs: q.matchingPairs || null,
     });
   };
 
@@ -358,11 +375,9 @@ export const TeacherDashboard: React.FC = () => {
 
     setSelectedQuiz(target);
 
-    // ⚡ Normaliza para detectar AVALIACAO ou AVALIAÇAO
     const normalizedType = normalizeType(target.type);
 
     if (normalizedType === 'AVALIACAO') {
-      // ⚡ MODALIDADE AVALIAÇÃO FORMAL: Abre o monitor e NÃO abre a arena gamificada
       setIsArenaOpen(false);
       setIsExamMonitorOpen(true);
 
@@ -376,6 +391,7 @@ export const TeacherDashboard: React.FC = () => {
         imageUrl: item.imageUrl || null,
         justification: item.justification || '',
         sliderConfig: item.sliderConfig || null,
+        matchingPairs: item.matchingPairs || null, // 👈 Certifique-se de que este campo está presente
         options: (item.options || []).map((opt: any, oIdx: number) => ({
           id: String(opt.id || `opt_${idx}_${oIdx}`),
           text: opt.text || '',
@@ -389,7 +405,7 @@ export const TeacherDashboard: React.FC = () => {
         classId: activeClassId,
         quizId: String(target.id),
         id: String(target.id),
-        quizType: 'AVALIACAO', // ⚡ Padronizado sem acentos para coincidir com o StudentJoin
+        quizType: 'AVALIACAO',
         type: 'AVALIACAO',
         quizTitle: target.title || 'Avaliação Oficial',
         title: target.title || 'Avaliação Oficial',
@@ -398,12 +414,11 @@ export const TeacherDashboard: React.FC = () => {
         questions: questionsPayload,
       };
 
-      // Dispara o lançamento formal para a turma
       socket.emit('launch_formal_exam', examPayload);
       return;
     }
 
-    // ⚡ MODALIDADE QUIZ GAMIFICADO (Arena de Telão)
+    // MODALIDADE QUIZ GAMIFICADO (Arena de Telão)
     setShowPodium(false);
     setQuizFinished(false);
     setQuizResults(null);
@@ -491,7 +506,6 @@ export const TeacherDashboard: React.FC = () => {
     }
   };
 
-  // ⚡ Busca o Dossiê Consolidado de Desempenho e Frequência do Backend
   const handleOpenClassReport = async (customClassId?: string, customSubjectId?: string) => {
     const classIdToUse = customClassId || activeClassId;
     if (!classIdToUse) {
@@ -573,7 +587,6 @@ export const TeacherDashboard: React.FC = () => {
     setIsDossierModalOpen(true);
   };
 
-  // ⚡ Normalizador universal de tipo para aceitar AVALIACAO e AVALIAÇAO
   const normalizeType = (t?: string) => {
     if (!t) return 'QUIZ_INTERATIVO';
     const n = t.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
@@ -658,7 +671,6 @@ export const TeacherDashboard: React.FC = () => {
   const top2 = dashboardLeaderboard[1];
   const top3 = dashboardLeaderboard[2];
 
-  // Identifica o IP/Host para instrução aos alunos
   const currentHost = window.location.hostname;
   const accessUrl = `http://${currentHost}:5173/student/join`;
 
@@ -698,7 +710,6 @@ export const TeacherDashboard: React.FC = () => {
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-            {/* ⚡ CONTAINER DE ABAS COM nowrap PARA NUNCA QUEBRAR EM DUAS LINHAS */}
             <div className="flex items-center bg-slate-900/90 border border-slate-800 p-1.5 rounded-2xl gap-1.5 shadow-lg flex-nowrap">
               <button
                 onClick={() => handleTabChange('academic')}
@@ -742,7 +753,7 @@ export const TeacherDashboard: React.FC = () => {
 
             <ThemeToggle />
 
-            {/* CARD DO PERFIL DO INSTRUTOR */}
+            {/* PERFIL DO INSTRUTOR */}
             <div className="flex items-center gap-2.5 bg-slate-900/90 border border-slate-800/90 py-1.5 px-3 rounded-2xl shadow-lg shrink-0">
               <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center font-black text-xs text-white shadow-md border border-blue-400/30 tracking-wider shrink-0">
                 {getInitials(teacherName)}
@@ -861,7 +872,7 @@ export const TeacherDashboard: React.FC = () => {
               </button>
             </div>
 
-            <div className="mt-6">      
+            <div className="mt-6">     
               {academicSubTab === 'institutions' && <InstitutionsManager />}
               {academicSubTab === 'courses' && <GlobalCoursesManager />}
               {academicSubTab === 'subjects' && <SubjectsManager />}
@@ -975,9 +986,7 @@ export const TeacherDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* ========================================================================= */}
-              {/* ⚡ CARD DO QR CODE DE ACESSO COM CÓDIGO DA TURMA EM DESTAQUE GIGANTE */}
-              {/* ========================================================================= */}
+              {/* CARD DO QR CODE DE ACESSO */}
               <div className="bg-slate-900/60 border border-slate-800/90 p-6 rounded-3xl flex flex-col items-center justify-between text-center shadow-xl backdrop-blur-md">
                 <div className="w-full">
                   <div className="flex items-center justify-center gap-2 mb-3">
@@ -987,7 +996,6 @@ export const TeacherDashboard: React.FC = () => {
 
                   {selectedQr ? (
                     <div className="space-y-4 w-full flex flex-col items-center">
-                      {/* 1. Código da Turma em formato "PIN" de Alto Contraste */}
                       <div className="w-full bg-gradient-to-r from-blue-950/60 via-slate-900 to-indigo-950/60 border-2 border-blue-500/50 p-3.5 rounded-2xl shadow-lg relative group">
                         <span className="text-[10px] font-black uppercase text-blue-400 tracking-wider block mb-1">
                           Código / PIN de Entrada Manual
@@ -1018,7 +1026,6 @@ export const TeacherDashboard: React.FC = () => {
                         </p>
                       </div>
 
-                      {/* 2. QR Code Nítido */}
                       <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl transition-transform hover:scale-105 duration-300">
                         <img src={selectedQr.qrCodeImage} alt="QR Code da Turma" className="w-36 h-36 object-contain" />
                       </div>
@@ -1028,7 +1035,6 @@ export const TeacherDashboard: React.FC = () => {
                         <span>Aponte a câmera do celular para entrar</span>
                       </div>
 
-                      {/* 3. Indicador de Alunos Conectados ao Vivo */}
                       <div className="w-full bg-slate-950/80 border border-slate-800 rounded-2xl p-3 text-left space-y-2">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
@@ -1422,6 +1428,24 @@ export const TeacherDashboard: React.FC = () => {
           isOpen={Boolean(selectedClassForDetails)}
           onClose={() => setSelectedClassForDetails(null)}
           classId={selectedClassForDetails}
+        />
+
+        {/* MODAL MODERNO DE SUCESSO AO SALVAR ATIVIDADES */}
+        <ActivitySavedModal
+          isOpen={savedModalData.isOpen}
+          onClose={() => setSavedModalData((prev) => ({ ...prev, isOpen: false }))}
+          title={savedModalData.title}
+          type={savedModalData.type}
+          questionsCount={savedModalData.questionsCount}
+          onLaunchNow={() => {
+            const quizFound = quizzesList.find((q) => q.id === savedModalData.quizId);
+            if (quizFound) {
+              handleLaunchActivity(quizFound);
+            }
+          }}
+          onGoToList={() => {
+            handleTabChange('quizzes');
+          }}
         />
       </div>
     </div>

@@ -2,9 +2,18 @@ import React, { useState, useEffect } from 'react';
 import { Printer, X, FileText, Eye, EyeOff } from 'lucide-react';
 
 interface QuestionOption {
-  id: string;
+  id?: string;
   text: string;
   isCorrect?: boolean;
+}
+
+interface MatchingPair {
+  id?: string;
+  left?: string;
+  right?: string;
+  termo?: string;
+  definicao?: string;
+  text?: string;
 }
 
 interface Question {
@@ -14,6 +23,8 @@ interface Question {
   weight?: number;
   imageUrl?: string;
   options?: QuestionOption[];
+  matchingPairs?: MatchingPair[] | string;
+  sliderConfig?: any;
   justification?: string;
 }
 
@@ -32,9 +43,49 @@ interface ExamPrintModalProps {
   } | null;
 }
 
+// Extração única e protegida dos pares de MATCHING
+const extractMatchingPairs = (q: Question): { id: string; left: string; right: string }[] => {
+  let raw: any = q.matchingPairs;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+
+  if (Array.isArray(raw) && raw.length > 0) {
+    return raw.map((p, idx) => ({
+      id: String(p.id || idx + 1),
+      left: String(p.left || p.termo || `Item ${idx + 1}`).trim(),
+      right: String(p.right || p.definicao || `Definição ${idx + 1}`).trim(),
+    }));
+  }
+
+  if (Array.isArray(q.options) && q.options.length > 0) {
+    return q.options.map((opt: any, idx) => {
+      if (opt.left && opt.right) {
+        return {
+          id: String(opt.id || idx + 1),
+          left: String(opt.left).trim(),
+          right: String(opt.right).trim(),
+        };
+      }
+      const parts = (opt.text || '').split(opt.text?.includes('⇄') ? '⇄' : ':');
+      return {
+        id: String(opt.id || idx + 1),
+        left: parts[0]?.trim() || `Item ${idx + 1}`,
+        right: parts[1]?.trim() || `Definição ${idx + 1}`,
+      };
+    });
+  }
+
+  return [];
+};
+
 export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose, exam }) => {
   const [includeAnswerKey, setIncludeAnswerKey] = useState(false);
-  const [teacherName, setTeacherName] = useState('Sidnei Garbim');
+  const [teacherName, setTeacherName] = useState('Sidnei Garbim da Silva');
 
   useEffect(() => {
     try {
@@ -49,7 +100,6 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
   if (!isOpen || !exam) return null;
 
   const questions = exam.questions || [];
-  const totalWeight = questions.reduce((acc, q) => acc + (Number(q.weight) || 1.0), 0);
 
   const formatImageUrl = (url?: string | null): string => {
     if (!url) return '';
@@ -102,7 +152,6 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
               padding: 0;
             }
 
-            /* CABEÇALHO SENAI */
             .senai-top-row {
               display: flex;
               justify-content: space-between;
@@ -222,6 +271,32 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
               border: 1px solid #6ee7b7;
               padding: 1px 4px;
               border-radius: 3px;
+            }
+            .matching-table {
+              width: 100%;
+              border-collapse: collapse;
+              margin-top: 8px;
+              font-size: 10.5px;
+            }
+            .matching-table th {
+              background-color: #f3f4f6;
+              border: 1px solid #d1d5db;
+              padding: 5px 8px;
+              text-align: left;
+              font-weight: bold;
+              font-size: 10px;
+              text-transform: uppercase;
+            }
+            .matching-table td {
+              border: 1px solid #d1d5db;
+              padding: 5px 8px;
+              vertical-align: middle;
+            }
+            .matching-pair-badge {
+              display: inline-block;
+              font-weight: bold;
+              min-width: 32px;
+              text-align: center;
             }
             .justification-box {
               margin-top: 6px;
@@ -355,10 +430,8 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
               </div>
             </div>
 
-            {/* 2. QUADRO DE DADOS OFICIAIS (TODOS COM UMA ÚNICA LINHA LIMPA) */}
+            {/* 2. QUADRO DE DADOS OFICIAIS */}
             <div className="senai-box border-[1.5px] border-black p-2.5 sm:p-3 text-[11px] leading-relaxed mb-4">
-              
-              {/* Linha 1: Curso */}
               <div className="senai-line flex items-end mb-1.5">
                 <strong className="shrink-0 mr-1.5">Curso:</strong>
                 <span className="line-fill flex-1 border-b border-black font-semibold min-h-[16px] pl-1.5">
@@ -366,7 +439,6 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                 </span>
               </div>
 
-              {/* Linha 2: Unidade Curricular e Código no S.G.E */}
               <div className="senai-line flex items-end justify-between gap-3 mb-1.5">
                 <div className="flex items-end flex-1">
                   <strong className="shrink-0 mr-1.5">Unidade Curricular:</strong>
@@ -382,7 +454,6 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                 </div>
               </div>
 
-              {/* Linha 3: Professor */}
               <div className="senai-line flex items-end mb-1.5">
                 <strong className="shrink-0 mr-1.5">Professor (a):</strong>
                 <span className="line-fill flex-1 border-b border-black font-semibold min-h-[16px] pl-1.5">
@@ -390,7 +461,6 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                 </span>
               </div>
 
-              {/* Linha 4: Data e Nota em Branco */}
               <div className="senai-line flex items-end justify-between gap-3 mb-1.5">
                 <div className="flex items-end">
                   <strong className="mr-1">Data:</strong>
@@ -402,7 +472,6 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                 </div>
               </div>
 
-              {/* Linha 5: Aluno */}
               <div className="senai-line flex items-end">
                 <strong className="shrink-0 mr-1.5">Aluno (a):</strong>
                 <span className="line-fill flex-1 border-b border-black min-h-[16px]">&nbsp;</span>
@@ -414,9 +483,9 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
               <strong className="block font-bold mb-0.5 uppercase">Instruções para realização da avaliação:</strong>
               <ul className="list-disc pl-4 space-y-0.5 text-gray-700">
                 <li>Preencha todos os dados de identificação com letra legível[cite: 5].</li>
-                <li>Utilize caneta esferográfica de tinta azul ou preta para as marcações definitivas.</li>
-                <li>Questões rasuradas serão desconsideradas na correção.</li>
-                <li>Duração prevista da avaliação: <strong>{exam.durationMinutes || 60} minutos</strong>.</li>
+                <li>Utilize caneta esferográfica de tinta azul ou preta para as marcações definitivas[cite: 5].</li>
+                <li>Questões rasuradas serão desconsideradas na correção[cite: 5].</li>
+                <li>Duração prevista da avaliação: <strong>{exam.durationMinutes || 45} minutos</strong>[cite: 5].</li>
               </ul>
             </div>
 
@@ -430,10 +499,12 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
               )}
             </div>
 
-            {/* 4. LISTAGEM DE QUESTÕES */}
+            {/* 4. LISTAGEM DE QUESTÕES COM RENDERIZAÇÃO ESTREITA E EXCLUSIVA */}
             <div className="space-y-4 text-xs">
               {questions.map((q, qIndex) => {
                 const weightVal = Number(q.weight) || 1.0;
+                const isTitleAlreadyHasInstruction = q.title.includes('Assinale todas');
+
                 return (
                   <div
                     key={q.id || qIndex}
@@ -451,7 +522,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                       </span>
                     </div>
 
-                    {/* IMAGEM ILUSTRATIVA NORMALIZADA */}
+                    {/* IMAGEM ILUSTRATIVA */}
                     {q.imageUrl && (
                       <div className="question-image my-2 max-w-sm mx-auto text-center">
                         <img
@@ -465,10 +536,153 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                       </div>
                     )}
 
-                    {/* OPÇÕES DE RESPOSTA */}
-                    {q.options && q.options.length > 0 ? (
+                    {/* ========================================================================= */}
+                    {/* ⚡ A. MODALIDADE: MATCHING (UMA ÚNICA TABELA DE COLUNAS) */}
+                    {/* ========================================================================= */}
+                    {q.type === 'MATCHING' ? (
+                      <div className="mt-2 pl-2 space-y-1.5">
+                        <span className="text-[10px] text-gray-600 font-bold uppercase tracking-wider block">
+                          Associe cada item da Coluna A com a sua respectiva definição na Coluna B:
+                        </span>
+
+                        <table className="matching-table">
+                          <thead>
+                            <tr>
+                              <th style={{ width: '50%' }}>Coluna A (Termos / Normas)</th>
+                              <th style={{ width: '50%' }}>Coluna B (Definições)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {extractMatchingPairs(q).map((p, pIdx) => {
+                              const targetLetter = String.fromCharCode(65 + pIdx);
+                              return (
+                                <tr key={p.id || pIdx}>
+                                  <td>
+                                    <span className="matching-pair-badge">
+                                      (&nbsp;
+                                      {includeAnswerKey ? (
+                                        <strong className="text-emerald-700 font-black">{targetLetter}</strong>
+                                      ) : (
+                                        <>&nbsp;&nbsp;</>
+                                      )}
+                                      &nbsp;)
+                                    </span>
+                                    <strong className="ml-1">{pIdx + 1}.</strong> {p.left}
+                                  </td>
+                                  <td>
+                                    <strong>{targetLetter})</strong> {p.right}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : q.type === 'MULTI_SELECT' ? (
+                      /* ========================================================================= */
+                      /* ⚡ B. MODALIDADE: MULTI_SELECT (MÚLTIPLA ESCOLHA COM CHECKBOXES) */
+                      /* ========================================================================= */
                       <div className="options-list space-y-1.5 mt-2 pl-3">
-                        {q.options.map((opt, optIndex) => {
+                        {!isTitleAlreadyHasInstruction && (
+                          <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider block">
+                            (Assinale todas as alternativas corretas)
+                          </span>
+                        )}
+                        {(q.options || []).map((opt, optIndex) => {
+                          const letter = String.fromCharCode(65 + optIndex);
+                          const isCorrectOption = Boolean(opt.isCorrect);
+
+                          return (
+                            <div
+                              key={opt.id || optIndex}
+                              className={`option-row flex items-start gap-1.5 text-[11px] leading-tight ${
+                                includeAnswerKey && isCorrectOption
+                                  ? 'font-black text-emerald-900 bg-emerald-50 p-1 rounded border border-emerald-300'
+                                  : 'text-gray-800'
+                              }`}
+                            >
+                              <span className="font-bold shrink-0">
+                                [&nbsp;&nbsp;&nbsp;] &nbsp; {letter} )
+                              </span>
+                              <span className="flex-1">{opt.text}</span>
+                              {includeAnswerKey && isCorrectOption && (
+                                <span className="correct-badge text-[9px] font-black uppercase text-emerald-700 bg-emerald-100 px-1 rounded shrink-0">
+                                  [ CORRETA ]
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : q.type === 'PUZZLE' ? (
+                      /* ========================================================================= */
+                      /* ⚡ C. MODALIDADE: PUZZLE (ORDENAÇÃO) */
+                      /* ========================================================================= */
+                      <div className="mt-2 pl-3 space-y-2">
+                        <span className="text-[10px] text-gray-600 font-bold uppercase tracking-wider block">
+                          Numere de 1 a {q.options?.length || 4} a sequência cronológica correta dos passos:
+                        </span>
+                        <div className="space-y-1.5">
+                          {(q.options || []).map((opt, optIndex) => (
+                            <div key={opt.id || optIndex} className="flex items-center gap-2 text-[11px]">
+                              <span className="font-bold border border-gray-400 px-2 py-0.5 rounded bg-gray-50 min-w-[32px] text-center">
+                                {includeAnswerKey ? `${optIndex + 1}º` : '____'}
+                              </span>
+                              <span>{opt.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : q.type === 'SLIDER' ? (
+                      /* ========================================================================= */
+                      /* ⚡ D. MODALIDADE: SLIDER (MEDIÇÃO NUMÉRICA) */
+                      /* ========================================================================= */
+                      (() => {
+                        let conf: any = q.sliderConfig;
+                        if (typeof conf === 'string') {
+                          try { conf = JSON.parse(conf); } catch { conf = {}; }
+                        }
+                        return (
+                          <div className="mt-2 pl-3 space-y-1 text-[11px]">
+                            <span className="text-[10px] text-gray-600 font-bold uppercase tracking-wider block">
+                              Indique o valor numérico esperado na escala ({conf?.min ?? 0} a {conf?.max ?? 100} {conf?.unit || ''}):
+                            </span>
+                            <div className="p-2 border border-gray-300 rounded bg-gray-50 flex items-center justify-between max-w-sm">
+                              <span>Valor estimado pelo aluno:</span>
+                              <span className="font-mono font-bold">
+                                {includeAnswerKey ? (
+                                  <strong className="text-emerald-700">{conf?.target ?? 50} {conf?.unit || ''} (±{conf?.tolerance ?? 0})</strong>
+                                ) : (
+                                  `________________ ${conf?.unit || ''}`
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    ) : q.type === 'FAST_ANSWER' ? (
+                      /* ========================================================================= */
+                      /* ⚡ E. MODALIDADE: FAST_ANSWER (RESPOSTA CURTA) */
+                      /* ========================================================================= */
+                      <div className="mt-2 space-y-2 pl-3">
+                        <span className="text-[10px] text-gray-500 uppercase tracking-wider block font-bold">
+                          Resposta por extenso:
+                        </span>
+                        <div className="border-b border-gray-400 h-5">
+                          {includeAnswerKey && q.options && q.options.length > 0 && (
+                            <span className="text-[10px] font-bold text-emerald-800 italic">
+                              Gabarito: {q.options.map((o) => o.text).filter(Boolean).join(' ou ')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="border-b border-gray-400 h-5"></div>
+                      </div>
+                    ) : (
+                      /* ========================================================================= */
+                      /* ⚡ F. MODALIDADE: MULTIPLE_CHOICE & TRUE_FALSE */
+                      /* ========================================================================= */
+                      <div className="options-list space-y-1.5 mt-2 pl-3">
+                        {(q.options || []).map((opt, optIndex) => {
                           const letter = String.fromCharCode(65 + optIndex);
                           const isCorrectOption = Boolean(opt.isCorrect);
 
@@ -494,16 +708,9 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({ isOpen, onClose,
                           );
                         })}
                       </div>
-                    ) : (
-                      /* QUESTÃO DISCURSIVA / ESPAÇO PARA RESPOSTA */
-                      <div className="mt-2 space-y-2 pl-3">
-                        <div className="border-b border-gray-400 h-5"></div>
-                        <div className="border-b border-gray-400 h-5"></div>
-                        <div className="border-b border-gray-400 h-5"></div>
-                      </div>
                     )}
 
-                    {/* JUSTIFICATIVA PEDAGÓGICA (GABARITO) */}
+                    {/* JUSTIFICATIVA PEDAGÓGICA (GABARITO COMENTADO) */}
                     {includeAnswerKey && q.justification && (
                       <div className="justification-box mt-2 p-1.5 bg-amber-50 border border-amber-200 text-amber-900 text-[10px] rounded italic">
                         <strong>Comentário / Gabarito Comentado:</strong> {q.justification}

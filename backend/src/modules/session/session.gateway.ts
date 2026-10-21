@@ -43,7 +43,9 @@ interface ActiveQuestionState {
   options: any[];
   originalOptions?: any[];
   correctIndex?: number;
+  correctIndexes?: number[];
   sliderConfig?: any;
+  matchingPairs?: any[];
   questions?: any[];
   launchedAt: number;
 }
@@ -62,6 +64,7 @@ interface RoomState {
   activeFormalExam: any | null;
   answersHistory: { [userId: string]: { [questionIndex: number]: boolean } };
   roundOptionVotes: { [userId: string]: number };
+  roundMultiVotes: { [userId: string]: number[] };
   scores: {
     [userId: string]: {
       userId: string;
@@ -110,7 +113,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
-  // ⚡ Remove o aluno da memória ativa quando sua matrícula for excluída pelo professor
+  // Remove o aluno da memória ativa quando sua matrícula for excluída pelo professor
   public removeStudentFromMemory(userId: string, classId?: string) {
     for (const roomKey of Object.keys(this.rooms)) {
       const room = this.rooms[roomKey];
@@ -128,7 +131,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
-  // ⚡ Limpa todos os alunos da sala em memória
+  // Limpa todos os alunos da sala em memória
   public clearRoomMemory(classId: string) {
     for (const roomKey of Object.keys(this.rooms)) {
       const room = this.rooms[roomKey];
@@ -137,6 +140,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         room.scores = {};
         room.answersHistory = {};
         room.roundOptionVotes = {};
+        room.roundMultiVotes = {};
         this.broadcastRoomStatus(roomKey);
       }
     }
@@ -149,12 +153,13 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         isTeamMode: false,
         teams: [],
         students: {},
-        currentTotalTime: 30,
+        currentTotalTime: 60,
         currentQuestionIndex: 0,
         currentQuestionState: null,
         activeFormalExam: null,
         answersHistory: {},
         roundOptionVotes: {},
+        roundMultiVotes: {},
         scores: {},
       };
     }
@@ -186,7 +191,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     this.server.to(`room_${roomKey}`).emit('room_status', payload);
   }
 
-  // ⚡ 1. CRIAÇÃO DE SESSÃO INDEPENDENTE VIA PIN
+  // 1. CRIAÇÃO DE SESSÃO INDEPENDENTE VIA PIN
   @SubscribeMessage('create_pin_session')
   async handleCreatePinSession(
     @ConnectedSocket() client: Socket,
@@ -234,7 +239,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     });
   }
 
-  // ⚡ 2. ENTRADA DO ALUNO (DESDUPLICAÇÃO RIGOROSA E MATRÍCULA NO BANCO)
+  // 2. ENTRADA DO ALUNO
   @SubscribeMessage('join_room')
   async handleJoinRoom(
     @MessageBody()
@@ -402,7 +407,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
-  // ⚡ 3. LANÇAMENTO DA AVALIAÇÃO FORMAL
+  // 3. LANÇAMENTO DA AVALIAÇÃO FORMAL
   @SubscribeMessage('launch_formal_exam')
   async handleLaunchFormalExam(
     @ConnectedSocket() client: Socket,
@@ -456,7 +461,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     this.server.to(`room_${roomKey}`).emit('question_launched', payload);
   }
 
-  // ⚡ 4. LANÇAMENTO DE QUIZ GAMIFICADO
+  // 4. LANÇAMENTO DE QUIZ GAMIFICADO (COM RESET DE RODADAS E SUPORTE A REPETIÇÃO)
   @SubscribeMessage('launch_question')
   handleLaunchQuestion(
     @MessageBody()
@@ -477,6 +482,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       durationMinutes?: number;
       options: any[];
       sliderConfig?: any;
+      matchingPairs?: any;
       questions?: any[];
     },
   ) {
@@ -485,9 +491,19 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
     const room = this.getOrCreateRoom(roomKey);
     room.activeFormalExam = null;
-    room.currentTotalTime = Number(data.timeLimitSeconds) || 30;
+    room.currentTotalTime = Number(data.timeLimitSeconds) || 60;
     room.currentQuestionIndex = Number(data.questionIndex) || 0;
+
+    // ⚡ Limpeza dos votos da rodada atual para permitir repetição do quiz
     room.roundOptionVotes = {};
+    room.roundMultiVotes = {};
+
+    // ⚡ Limpa o registro desta questão específica para todos os alunos (permite responder novamente)
+    Object.keys(room.answersHistory).forEach((uid) => {
+      if (room.answersHistory[uid]) {
+        delete room.answersHistory[uid][room.currentQuestionIndex];
+      }
+    });
 
     let parsedSliderConfig = data.sliderConfig || null;
     if (typeof parsedSliderConfig === 'string') {
@@ -498,16 +514,45 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       }
     }
 
+    let parsedMatchingPairs = data.matchingPairs || null;
+    if (typeof parsedMatchingPairs === 'string') {
+      try {
+        parsedMatchingPairs = JSON.parse(parsedMatchingPairs);
+      } catch (e) {
+        parsedMatchingPairs = null;
+      }
+    }
+
+    // Fallback: se matchingPairs veio vazio mas a questão é MATCHING e options possui itens
+    if ((!parsedMatchingPairs || parsedMatchingPairs.length === 0) && data.type === 'MATCHING' && data.options && data.options.length > 0) {
+      parsedMatchingPairs = data.options.map((opt: any, idx: number) => {
+        if (opt.left && opt.right) {
+          return { id: String(opt.id || idx + 1), left: opt.left, right: opt.right };
+        }
+        const text = opt.text || '';
+        const parts = text.includes('⇄') ? text.split('⇄') : text.split(':');
+        return {
+          id: String(opt.id || idx + 1),
+          left: parts[0]?.trim() || `Item ${idx + 1}`,
+          right: parts[1]?.trim() || `Definição ${idx + 1}`,
+        };
+      });
+    }
+
     const originalOptions = [...(data.options || [])].sort(
       (a, b) => (a.correctOrder ?? 0) - (b.correctOrder ?? 0),
     );
 
     let correctIndex: number | undefined = undefined;
+    const correctIndexes: number[] = [];
+
     if (Array.isArray(data.options)) {
-      const foundIdx = data.options.findIndex((opt: any) => opt.isCorrect === true);
-      if (foundIdx !== -1) {
-        correctIndex = foundIdx;
-      }
+      data.options.forEach((opt: any, idx: number) => {
+        if (opt.isCorrect === true) {
+          correctIndexes.push(idx);
+          if (correctIndex === undefined) correctIndex = idx;
+        }
+      });
     }
 
     const questionPayload: ActiveQuestionState = {
@@ -525,13 +570,16 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       options: data.options || [],
       originalOptions: originalOptions,
       correctIndex,
+      correctIndexes,
       sliderConfig: parsedSliderConfig,
+      matchingPairs: parsedMatchingPairs,
       questions: data.questions || undefined,
       launchedAt: Date.now(),
     };
 
     room.currentQuestionState = questionPayload;
 
+    // ⚡ Se for o início do quiz (questão 1), zera o histórico de pontuações e acertos acumulados
     if (room.currentQuestionIndex === 0) {
       room.answersHistory = {};
       Object.keys(room.scores).forEach((uid) => {
@@ -546,7 +594,6 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     this.server.to(roomKey).emit('question_launched', questionPayload);
     this.server.to(`room_${roomKey}`).emit('question_launched', questionPayload);
 
-    // Envia contagem zerada inicial em todas as salas
     const countPayload = {
       roomKey,
       classId: room.classId || roomKey,
@@ -560,7 +607,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
-  // ⚡ 5. ENVIO DE RESPOSTA (COM EMISSÃO MULTICANAL CORRIGIDA)
+  // 5. ENVIO DE RESPOSTA COM CORREÇÃO AUTOMÁTICA DE TODAS AS 7 MODALIDADES
   @SubscribeMessage('submit_answer')
   handleSubmitAnswer(
     @MessageBody()
@@ -571,9 +618,15 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       userId: string;
       userName: string;
       questionIndex: number;
-      isCorrect: boolean;
+      isCorrect?: boolean;
       selectedOptionIndex?: number;
+      selectedOptionsIndexes?: number[];
+      matchingPairsAnswer?: { [leftId: string]: string };
+      correctPairsCount?: number;
+      totalPairsCount?: number;
       puzzleOrder?: any[];
+      textAnswer?: string;
+      sliderValue?: number;
       timeRemaining?: number;
       scoreEarned?: number;
       teamId?: string;
@@ -590,21 +643,55 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       room.answersHistory[uid] = {};
     }
 
+    // Registra votos clássicos
     if (data.selectedOptionIndex !== undefined && data.selectedOptionIndex !== null) {
       room.roundOptionVotes[uid] = Number(data.selectedOptionIndex);
     }
 
+    // Registra votos de múltipla seleção
+    if (data.selectedOptionsIndexes && Array.isArray(data.selectedOptionsIndexes)) {
+      room.roundMultiVotes[uid] = data.selectedOptionsIndexes;
+    }
+
     let isCorrect = Boolean(data.isCorrect);
+    const currentQ = room.currentQuestionState;
 
-    if (room.currentQuestionState && room.currentQuestionState.type === 'PUZZLE') {
-      const originalOptions = room.currentQuestionState.originalOptions || room.currentQuestionState.options || [];
-      const correctTexts = originalOptions.map((o: any) => o.text.trim().toLowerCase());
-      const studentTexts = data.puzzleOrder || [];
+    if (currentQ) {
+      // 🧩 Validação de PUZZLE
+      if (currentQ.type === 'PUZZLE') {
+        const originalOptions = currentQ.originalOptions || currentQ.options || [];
+        const correctTexts = originalOptions.map((o: any) => o.text.trim().toLowerCase());
+        const studentTexts = data.puzzleOrder || [];
 
-      if (correctTexts.length > 0 && studentTexts.length === correctTexts.length) {
-        isCorrect = correctTexts.every((txt: string, idx: number) => txt === studentTexts[idx]);
-      } else {
-        isCorrect = false;
+        if (correctTexts.length > 0 && studentTexts.length === correctTexts.length) {
+          isCorrect = correctTexts.every((txt: string, idx: number) => txt === studentTexts[idx]);
+        } else {
+          isCorrect = false;
+        }
+      }
+
+      // ☑ Validação de MULTI_SELECT
+      else if (currentQ.type === 'MULTI_SELECT') {
+        const targetIndexes = currentQ.correctIndexes || [];
+        const studentIndexes = data.selectedOptionsIndexes || [];
+
+        if (targetIndexes.length > 0 && studentIndexes.length === targetIndexes.length) {
+          isCorrect = targetIndexes.every((target) => studentIndexes.includes(target));
+        } else {
+          isCorrect = false;
+        }
+      }
+
+      // ⇄ Validação de MATCHING
+      else if (currentQ.type === 'MATCHING') {
+        if (data.correctPairsCount !== undefined && data.totalPairsCount !== undefined) {
+          isCorrect = data.correctPairsCount === data.totalPairsCount && data.totalPairsCount > 0;
+        } else if (data.matchingPairsAnswer && currentQ.matchingPairs) {
+          const totalExpected = currentQ.matchingPairs.length;
+          const answersGiven = data.matchingPairsAnswer;
+          const correctOnes = Object.entries(answersGiven).filter(([lId, rId]) => lId === rId).length;
+          isCorrect = correctOnes === totalExpected && totalExpected > 0;
+        }
       }
     }
 
@@ -628,7 +715,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     let pointsThisRound = 0;
     if (isCorrect) {
       const timeRemaining = Number(data.timeRemaining) || 0;
-      const totalTime = room.currentTotalTime || 30;
+      const totalTime = room.currentTotalTime || 60;
       const speedRatio = Math.max(0, Math.min(1, timeRemaining / totalTime));
 
       const basePoints = Math.round(500 + 500 * speedRatio);
@@ -656,14 +743,12 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       (h) => h[qIndex] !== undefined,
     ).length;
 
-    // ⚡ PAYLOAD COMPATÍVEL COM TEACHERDASHBOARD E TELÃO
     const countPayload = {
       roomKey,
       classId: room.classId || roomKey,
       totalAnswers: currentQAnswers,
     };
 
-    // Notifica em todas as salas ativas possíveis
     this.server.to(roomKey).emit('answer_received_count', countPayload);
     this.server.to(`room_${roomKey}`).emit('answer_received_count', countPayload);
     if (room.classId && room.classId !== roomKey) {
@@ -672,7 +757,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
-  // ⚡ 6. FINALIZAR QUESTÃO / PLACAR COM CONSOLIDAÇÃO NA ESCALA OFICIAL (0,0 A 10,0)
+  // 6. FINALIZAR QUESTÃO / PLACAR E GABARITO NO TELÃO
   @SubscribeMessage('finish_question')
   async handleFinishQuestion(
     @MessageBody()
@@ -691,6 +776,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const room = this.getOrCreateRoom(roomKey);
     const quizId = room.currentQuestionState?.quizId || room.quizId;
     const correctIndex = room.currentQuestionState?.correctIndex;
+    const correctIndexes = room.currentQuestionState?.correctIndexes || [];
     const currentQIndex = Number(data.questionIndex) ?? room.currentQuestionIndex;
 
     const qType = room.currentQuestionState?.type || 'MULTIPLE_CHOICE';
@@ -705,11 +791,23 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
     const accuracyRate = totalAnswers > 0 ? Math.round((totalCorrect / totalAnswers) * 100) : 0;
 
+    // Votos clássicos de 1 opção
     const votes = Object.values(room.roundOptionVotes);
-    const redVotes = votes.filter((v) => v === 0).length;
-    const blueVotes = votes.filter((v) => v === 1).length;
-    const yellowVotes = votes.filter((v) => v === 2).length;
-    const greenVotes = votes.filter((v) => v === 3).length;
+    let redVotes = votes.filter((v) => v === 0).length;
+    let blueVotes = votes.filter((v) => v === 1).length;
+    let yellowVotes = votes.filter((v) => v === 2).length;
+    let greenVotes = votes.filter((v) => v === 3).length;
+
+    // Votos agregados de múltipla seleção
+    if (qType === 'MULTI_SELECT') {
+      const multiVotesList = Object.values(room.roundMultiVotes);
+      multiVotesList.forEach((selectedArr) => {
+        if (selectedArr.includes(0)) redVotes++;
+        if (selectedArr.includes(1)) blueVotes++;
+        if (selectedArr.includes(2)) yellowVotes++;
+        if (selectedArr.includes(3)) greenVotes++;
+      });
+    }
 
     const rawOptions = room.currentQuestionState?.options || [];
     const trueOption = rawOptions.find((o: any) => o.text?.trim().toLowerCase() === 'verdadeiro');
@@ -742,6 +840,8 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       trueVotes: trueVoteCount,
       falseVotes: falseVoteCount,
       isTrueCorrect: isTrueTheCorrectAnswer,
+      correctIndexes, // Array de índices corretos para o telão iluminar todas
+      matchingPairs: room.currentQuestionState?.matchingPairs || [],
       sliderTarget: activeSlider?.target !== undefined ? Number(activeSlider.target) : 50,
       sliderMin: activeSlider?.min !== undefined ? Number(activeSlider.min) : 0,
       sliderMax: activeSlider?.max !== undefined ? Number(activeSlider.max) : 100,
@@ -881,10 +981,11 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       leaderboard,
       answerStats,
       correctIndex,
+      correctIndexes,
     });
   }
 
-  // ⚡ 7. VINCULAR SESSÃO E RESULTADOS A UMA TURMA A QUALQUER MOMENTO
+  // 7. VINCULAR SESSÃO E RESULTADOS A UMA TURMA
   @SubscribeMessage('bind_session_to_class')
   async handleBindSessionToClass(
     @ConnectedSocket() client: Socket,
@@ -1009,6 +1110,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     room.scores = {};
     room.answersHistory = {};
     room.roundOptionVotes = {};
+    room.roundMultiVotes = {};
 
     Object.keys(room.students).forEach((uid) => {
       room.scores[uid] = {

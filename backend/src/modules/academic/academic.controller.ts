@@ -151,6 +151,20 @@ export class AcademicController {
     return this.academicService.enrollStudentManual(classId, body);
   }
 
+  // ⚡ Unificação e Mesclagem de Alunos Duplicados na Turma
+  @Post('classes/:classId/merge-students')
+  @UseGuards(AuthGuard('jwt'))
+  async mergeStudents(
+    @Param('classId') classId: string,
+    @Body() body: { targetUserId: string; sourceUserId: string },
+  ) {
+    return this.academicService.mergeStudentsInClass(
+      classId,
+      body.targetUserId,
+      body.sourceUserId,
+    );
+  }
+
   // ⚡ Acesso do Aluno (Entrada por Código sem exigência de JWT de instrutor)
   @Post('join-by-code')
   async joinClassByCode(@Body() body: { classCode: string; name: string; email: string }) {
@@ -362,7 +376,7 @@ export class AcademicController {
   }
 
   // =========================================================================
-  // ⚡ ROTAS DE AULAS / SLIDES / MATERIAIS DE ESTUDO (RESOLVE O 404 DO CONTENTMANAGER)
+  // ⚡ ROTAS DE AULAS / SLIDES / MATERIAIS DE ESTUDO
   // =========================================================================
   @Get('subjects/:subjectId/lessons')
   async listLessonsBySubject(@Param('subjectId') subjectId: string) {
@@ -414,5 +428,4 @@ export class AcademicController {
   async getStudentReport(@Param('userId') userId: string) {
     return this.academicService.getStudentReport(userId);
   }
-
 }

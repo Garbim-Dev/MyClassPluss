@@ -3,6 +3,7 @@ import { api } from '../../services/api';
 import { AiImportModal } from './AiImportModal';
 import { ExamPrintModal } from './ExamPrintModal';
 import { PersonalQuestionBankModal } from './PersonalQuestionBankModal';
+import { ActivitySavedModal } from '../../components/modals/ActivitySavedModal';
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -29,9 +30,24 @@ import {
   Printer,
   Filter,
   BookOpen,
+  CheckSquare,
+  ArrowRightLeft,
 } from 'lucide-react';
 
-type QuestionType = 'MULTIPLE_CHOICE' | 'TRUE_FALSE' | 'FAST_ANSWER' | 'SLIDER' | 'PUZZLE';
+type QuestionType = 
+  | 'MULTIPLE_CHOICE' 
+  | 'TRUE_FALSE' 
+  | 'FAST_ANSWER' 
+  | 'SLIDER' 
+  | 'PUZZLE' 
+  | 'MULTI_SELECT' 
+  | 'MATCHING';
+
+interface MatchingPairItem {
+  id: string;
+  left: string;
+  right: string;
+}
 
 interface QuestionDraft {
   id: string;
@@ -50,6 +66,7 @@ interface QuestionDraft {
     tolerance: number;
     unit: string;
   };
+  matchingPairs: MatchingPairItem[];
 }
 
 const DRAFT_KEY = '@MyClassPluss:draft_eval';
@@ -71,6 +88,12 @@ const createInitialQuestion = (id: string): QuestionDraft => ({
   tfCorrectIndex: 1,
   shortAnswerKeywords: ['', '', ''],
   sliderConfig: { min: 0, max: 100, target: 50, tolerance: 0, unit: 'bar' },
+  matchingPairs: [
+    { id: '1', left: '', right: '' },
+    { id: '2', left: '', right: '' },
+    { id: '3', left: '', right: '' },
+    { id: '4', left: '', right: '' },
+  ],
 });
 
 export const AvalManager: React.FC = () => {
@@ -89,16 +112,13 @@ export const AvalManager: React.FC = () => {
     return savedDraft?.selectedSubjectId || '';
   });
 
-  // ⚡ Filtro da listagem de avaliações por disciplina
   const [filterSubjectId, setFilterSubjectId] = useState<string>('ALL');
-
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [editingEvalId, setEditingEvalId] = useState<string | null>(() => {
     return localStorage.getItem(EDITING_ID_KEY) || null;
   });
 
   const [isQuestionBankOpen, setIsQuestionBankOpen] = useState(false);
-
   const [printExamData, setPrintExamData] = useState<any | null>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
 
@@ -116,13 +136,36 @@ export const AvalManager: React.FC = () => {
 
   const [questions, setQuestions] = useState<QuestionDraft[]>(() => {
     if (savedDraft?.questions && Array.isArray(savedDraft.questions) && savedDraft.questions.length > 0) {
-      return savedDraft.questions;
+      return savedDraft.questions.map((q: any) => ({
+        ...q,
+        matchingPairs: q.matchingPairs || [
+          { id: '1', left: '', right: '' },
+          { id: '2', left: '', right: '' },
+          { id: '3', left: '', right: '' },
+          { id: '4', left: '', right: '' },
+        ],
+      }));
     }
     return [createInitialQuestion('1')];
   });
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const [savedModalData, setSavedModalData] = useState<{
+    isOpen: boolean;
+    title: string;
+    type: string;
+    questionsCount: number;
+    durationMinutes: number;
+    quizId?: string;
+  }>({
+    isOpen: false,
+    title: '',
+    type: 'AVALIACAO',
+    questionsCount: 0,
+    durationMinutes: 45,
+  });
 
   const saveStateToStorage = () => {
     try {
@@ -147,25 +190,6 @@ export const AvalManager: React.FC = () => {
       saveStateToStorage();
     }, 400);
     return () => clearTimeout(timer);
-  }, [title, description, selectedSubjectId, durationMinutes, questions, editingEvalId]);
-
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (window.document.visibilityState === 'hidden') {
-        saveStateToStorage();
-      }
-    };
-    const handleBeforeUnload = () => {
-      saveStateToStorage();
-    };
-
-    window.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-
-    return () => {
-      window.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-    };
   }, [title, description, selectedSubjectId, durationMinutes, questions, editingEvalId]);
 
   const clearFormDraft = () => {
@@ -224,7 +248,6 @@ export const AvalManager: React.FC = () => {
     fetchData();
   }, []);
 
-  // ⚡ FILTRAGEM PRECISA DAS AVALIAÇÕES PELA DISCIPLINA SELECIONADA
   const filteredEvaluations = useMemo(() => {
     if (filterSubjectId === 'ALL') {
       return evaluations;
@@ -258,48 +281,6 @@ export const AvalManager: React.FC = () => {
     setQuestions(updated);
   };
 
-  const handleImportFromPersonalBank = (savedQ: any) => {
-    const newQuestion = {
-      id: Date.now().toString(),
-      title: savedQ.title,
-      imageUrl: savedQ.imageUrl || '',
-      type: savedQ.type,
-      weight: Number(savedQ.weight) || 2.5,
-      justification: savedQ.justification || '',
-      options: savedQ.options || [],
-      tfCorrectIndex: 1,
-      shortAnswerKeywords: ['', '', ''],
-      sliderConfig: savedQ.sliderConfig || { min: 0, max: 100, target: 50, tolerance: 0, unit: 'bar' },
-    };
-    setQuestions((prev) => [...prev, newQuestion]);
-  };
-
-  const handleSaveToPersonalBank = async (q: QuestionDraft) => {
-    const tagInput = window.prompt(
-      'Digite tags para catalogar esta questão no seu acervo (separadas por vírgula):',
-      'Segurança, NR-12'
-    );
-    if (tagInput === null) return;
-
-    try {
-      const tags = tagInput.split(',').map((t) => t.trim().toLowerCase());
-      await api.post('/academic/personal-questions', {
-        title: q.title,
-        type: q.type,
-        weight: q.weight,
-        justification: q.justification,
-        imageUrl: q.imageUrl,
-        options: q.options,
-        sliderConfig: q.sliderConfig,
-        tags,
-        isFavorite: true,
-      });
-      alert('Questão adicionada ao seu Banco Pessoal com sucesso!');
-    } catch (err) {
-      alert('Erro ao salvar no banco pessoal.');
-    }
-  };
-
   const handleUpdateOptionText = (qIndex: number, optIndex: number, text: string) => {
     const updated = [...questions];
     updated[qIndex].options[optIndex].text = text;
@@ -311,6 +292,53 @@ export const AvalManager: React.FC = () => {
     updated[qIndex].options.forEach((opt, idx) => {
       opt.isCorrect = idx === optIndex;
     });
+    setQuestions(updated);
+  };
+
+  const handleToggleMultiSelectOption = (qIndex: number, optIndex: number) => {
+    const updated = [...questions];
+    updated[qIndex].options[optIndex].isCorrect = !updated[qIndex].options[optIndex].isCorrect;
+    setQuestions(updated);
+  };
+
+  const handleUpdateMatchingPair = (
+    qIndex: number,
+    pairIndex: number,
+    side: 'left' | 'right',
+    value: string
+  ) => {
+    const updated = [...questions];
+    if (!updated[qIndex].matchingPairs) {
+      updated[qIndex].matchingPairs = [];
+    }
+    updated[qIndex].matchingPairs[pairIndex][side] = value;
+    setQuestions(updated);
+  };
+
+  const handleAddMatchingPair = (qIndex: number) => {
+    const updated = [...questions];
+    if (!updated[qIndex].matchingPairs) {
+      updated[qIndex].matchingPairs = [];
+    }
+    if (updated[qIndex].matchingPairs.length >= 6) {
+      alert('Máximo de 6 pares por questão de associação.');
+      return;
+    }
+    updated[qIndex].matchingPairs.push({
+      id: Date.now().toString(),
+      left: '',
+      right: '',
+    });
+    setQuestions(updated);
+  };
+
+  const handleRemoveMatchingPair = (qIndex: number, pairIndex: number) => {
+    const updated = [...questions];
+    if (updated[qIndex].matchingPairs.length <= 2) {
+      alert('Uma questão de associação deve ter no mínimo 2 pares.');
+      return;
+    }
+    updated[qIndex].matchingPairs = updated[qIndex].matchingPairs.filter((_, idx) => idx !== pairIndex);
     setQuestions(updated);
   };
 
@@ -335,18 +363,68 @@ export const AvalManager: React.FC = () => {
 
     try {
       const res = await api.post('/upload', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
-
       if (res.data) {
         const savedUrl = res.data.url || res.data.fileUrl || `/uploads/${res.data.filename}`;
         handleUpdateQuestion(qIndex, 'imageUrl', savedUrl);
       }
     } catch (err: any) {
-      console.error('Erro ao enviar imagem para o servidor:', err);
       alert(err.response?.data?.message || 'Erro ao realizar upload da imagem.');
+    }
+  };
+
+  const handleImportFromPersonalBank = (savedQ: any) => {
+    const newQuestion: QuestionDraft = {
+      id: Date.now().toString(),
+      title: savedQ.title,
+      imageUrl: savedQ.imageUrl || '',
+      type: savedQ.type || 'MULTIPLE_CHOICE',
+      weight: Number(savedQ.weight) || 2.5,
+      justification: savedQ.justification || '',
+      options: savedQ.options && savedQ.options.length > 0 ? savedQ.options : [
+        { text: '', color: 'red', isCorrect: true, correctOrder: 0 },
+        { text: '', color: 'blue', isCorrect: false, correctOrder: 1 },
+        { text: '', color: 'yellow', isCorrect: false, correctOrder: 2 },
+        { text: '', color: 'green', isCorrect: false, correctOrder: 3 },
+      ],
+      tfCorrectIndex: savedQ.tfCorrectIndex ?? 1,
+      shortAnswerKeywords: savedQ.shortAnswerKeywords || ['', '', ''],
+      sliderConfig: savedQ.sliderConfig || { min: 0, max: 100, target: 50, tolerance: 0, unit: 'bar' },
+      matchingPairs: savedQ.matchingPairs || [
+        { id: '1', left: '', right: '' },
+        { id: '2', left: '', right: '' },
+        { id: '3', left: '', right: '' },
+        { id: '4', left: '', right: '' },
+      ],
+    };
+    setQuestions((prev) => [...prev, newQuestion]);
+  };
+
+  const handleSaveToPersonalBank = async (q: QuestionDraft) => {
+    const tagInput = window.prompt(
+      'Digite tags para catalogar esta questão no seu acervo (separadas por vírgula):',
+      'Segurança, NR-12'
+    );
+    if (tagInput === null) return;
+
+    try {
+      const tags = tagInput.split(',').map((t) => t.trim().toLowerCase());
+      await api.post('/academic/personal-questions', {
+        title: q.title,
+        type: q.type,
+        weight: q.weight,
+        justification: q.justification,
+        imageUrl: q.imageUrl,
+        options: q.options,
+        sliderConfig: q.sliderConfig,
+        matchingPairs: q.matchingPairs,
+        tags,
+        isFavorite: true,
+      });
+      alert('Questão adicionada ao seu Banco Pessoal com sucesso!');
+    } catch (err) {
+      alert('Erro ao salvar no banco pessoal.');
     }
   };
 
@@ -354,15 +432,12 @@ export const AvalManager: React.FC = () => {
     try {
       const res = await api.get(`/quizzes/${ev.id}`);
       const fullExam = res.data || ev;
-      
       if (!fullExam.subjectName && fullExam.subject?.name) {
         fullExam.subjectName = fullExam.subject.name;
       }
-      
       setPrintExamData(fullExam);
       setIsPrintModalOpen(true);
     } catch (err) {
-      console.warn('Não foi possível carregar os detalhes pela API, usando dados locais:', err);
       setPrintExamData(ev);
       setIsPrintModalOpen(true);
     }
@@ -393,21 +468,17 @@ export const AvalManager: React.FC = () => {
         tags: tagsArray,
       });
 
-      alert(
-        newPublicState
-          ? 'Avaliação publicada no Repositório Global com sucesso!'
-          : 'Avaliação retirada do Repositório Global.'
-      );
+      alert(newPublicState ? 'Avaliação publicada com sucesso!' : 'Avaliação retirada do Repositório Global.');
       setIsPublishModalOpen(false);
       fetchData();
     } catch (err) {
-      console.error('Erro ao publicar avaliação:', err);
       alert('Erro ao atualizar status de publicação.');
     } finally {
       setPublishing(false);
     }
   };
 
+  // ⚡ IMPORTAÇÃO RESILIENTE DA IA PARA AS 7 MODALIDADES
   const handleImportFromAi = (data: any) => {
     if (data.title) setTitle(data.title);
     if (data.description) setDescription(data.description);
@@ -461,6 +532,32 @@ export const AvalManager: React.FC = () => {
           });
         }
 
+        let parsedMatching: MatchingPairItem[] = [
+          { id: '1', left: '', right: '' },
+          { id: '2', left: '', right: '' },
+          { id: '3', left: '', right: '' },
+          { id: '4', left: '', right: '' },
+        ];
+
+        if (q.matchingPairs && Array.isArray(q.matchingPairs)) {
+          parsedMatching = q.matchingPairs.map((p: any, pIdx: number) => ({
+            id: String(p.id || pIdx + 1),
+            left: String(p.left || p.termo || '').trim(),
+            right: String(p.right || p.definicao || '').trim(),
+          }));
+        } else if (q.matchingPairs && typeof q.matchingPairs === 'string') {
+          try {
+            const parsed = JSON.parse(q.matchingPairs);
+            if (Array.isArray(parsed)) {
+              parsedMatching = parsed.map((p: any, pIdx: number) => ({
+                id: String(p.id || pIdx + 1),
+                left: String(p.left || p.termo || '').trim(),
+                right: String(p.right || p.definicao || '').trim(),
+              }));
+            }
+          } catch (e) {}
+        }
+
         return {
           id: (Date.now() + qIdx).toString(),
           title: q.title || '',
@@ -472,6 +569,7 @@ export const AvalManager: React.FC = () => {
           tfCorrectIndex: tfIdx,
           shortAnswerKeywords: keywords,
           sliderConfig: sliderParsed,
+          matchingPairs: parsedMatching,
         };
       });
 
@@ -529,24 +627,45 @@ export const AvalManager: React.FC = () => {
               defaultOpts[idx] = {
                 text: opt.text,
                 color: opt.color || defaultOpts[idx].color,
-                isCorrect: opt.isCorrect,
+                isCorrect: Boolean(opt.isCorrect),
                 correctOrder: opt.correctOrder ?? idx,
               };
             }
           });
         }
 
+        let parsedMatching: MatchingPairItem[] = [
+          { id: '1', left: '', right: '' },
+          { id: '2', left: '', right: '' },
+          { id: '3', left: '', right: '' },
+          { id: '4', left: '', right: '' },
+        ];
+
+        if (q.matchingPairs) {
+          try {
+            const rawM = typeof q.matchingPairs === 'string' ? JSON.parse(q.matchingPairs) : q.matchingPairs;
+            if (Array.isArray(rawM) && rawM.length > 0) {
+              parsedMatching = rawM.map((p: any, idx: number) => ({
+                id: String(p.id || idx + 1),
+                left: String(p.left || p.termo || '').trim(),
+                right: String(p.right || p.definicao || '').trim(),
+              }));
+            }
+          } catch (e) {}
+        }
+
         return {
           id: q.id || Date.now().toString(),
           title: q.title,
           imageUrl: q.imageUrl || '',
-          type: q.type || 'MULTIPLE_CHOICE',
+          type: (q.type as QuestionType) || 'MULTIPLE_CHOICE',
           weight: q.weight !== undefined ? Number(q.weight) : 2.5,
           justification: q.justification || '',
           options: defaultOpts,
           tfCorrectIndex: tfIdx,
           shortAnswerKeywords: keywords,
           sliderConfig: sliderParsed,
+          matchingPairs: parsedMatching,
         };
       });
 
@@ -586,6 +705,22 @@ export const AvalManager: React.FC = () => {
         setError(`Preencha o enunciado da Questão ${i + 1}.`);
         return;
       }
+
+      if (q.type === 'MULTI_SELECT') {
+        const correctCount = q.options.filter((o) => o.isCorrect).length;
+        if (correctCount === 0) {
+          setError(`Na Questão ${i + 1} (Múltipla Seleção), marque pelo menos 1 alternativa correta.`);
+          return;
+        }
+      }
+
+      if (q.type === 'MATCHING') {
+        const hasEmpty = q.matchingPairs.some((p) => !p.left.trim() || !p.right.trim());
+        if (hasEmpty) {
+          setError(`Na Questão ${i + 1} (Associação de Pares), preencha ambos os lados de todas as colunas.`);
+          return;
+        }
+      }
     }
 
     setLoading(true);
@@ -600,7 +735,7 @@ export const AvalManager: React.FC = () => {
         questions: questions.map((q, idx) => {
           let formattedOptions: any[] = [];
 
-          if (q.type === 'MULTIPLE_CHOICE') {
+          if (q.type === 'MULTIPLE_CHOICE' || q.type === 'MULTI_SELECT') {
             formattedOptions = q.options.map((opt, oIdx) => ({
               text: opt.text || `Opção ${oIdx + 1}`,
               color: opt.color || (['red', 'blue', 'yellow', 'green'][oIdx] as string),
@@ -609,18 +744,8 @@ export const AvalManager: React.FC = () => {
             }));
           } else if (q.type === 'TRUE_FALSE') {
             formattedOptions = [
-              {
-                text: 'Verdadeiro',
-                color: 'blue',
-                isCorrect: q.tfCorrectIndex === 1,
-                correctOrder: 0,
-              },
-              {
-                text: 'Falso',
-                color: 'red',
-                isCorrect: q.tfCorrectIndex === 0,
-                correctOrder: 1,
-              },
+              { text: 'Verdadeiro', color: 'blue', isCorrect: q.tfCorrectIndex === 1, correctOrder: 0 },
+              { text: 'Falso', color: 'red', isCorrect: q.tfCorrectIndex === 0, correctOrder: 1 },
             ];
           } else if (q.type === 'FAST_ANSWER') {
             formattedOptions = q.shortAnswerKeywords
@@ -660,30 +785,44 @@ export const AvalManager: React.FC = () => {
                     step: 1,
                   }
                 : undefined,
+            matchingPairs:
+              q.type === 'MATCHING'
+                ? q.matchingPairs.map((p, pIdx) => ({
+                    id: p.id || String(pIdx + 1),
+                    left: p.left.trim(),
+                    right: p.right.trim(),
+                  }))
+                : undefined,
             options: formattedOptions,
           };
         }),
       };
 
+      let savedId = editingEvalId;
+
       if (editingEvalId) {
         await api.put(`/quizzes/${editingEvalId}`, payload);
-        alert('Avaliação formal atualizada com sucesso!');
       } else {
-        await api.post('/quizzes', payload);
-        alert('Avaliação formal cadastrada com sucesso!');
+        const res = await api.post('/quizzes', payload);
+        savedId = res.data?.id;
       }
+
+      setSavedModalData({
+        isOpen: true,
+        title: title.trim(),
+        type: 'AVALIACAO',
+        questionsCount: questions.length,
+        durationMinutes: Number(durationMinutes) || 45,
+        quizId: savedId || undefined,
+      });
 
       clearFormDraft();
       handleCancelEdit();
       await fetchData();
     } catch (err: any) {
       console.error('Erro ao salvar avaliação:', err);
-      const serverMsg =
-        err.response?.data?.message ||
-        (Array.isArray(err.response?.data?.message)
-          ? err.response?.data?.message.join(', ')
-          : null);
-      setError(serverMsg || 'Erro de comunicação ao salvar a avaliação.');
+      const serverMsg = err.response?.data?.message || 'Erro de comunicação ao salvar a avaliação.';
+      setError(serverMsg);
     } finally {
       setLoading(false);
     }
@@ -868,7 +1007,9 @@ export const AvalManager: React.FC = () => {
                         }
                         className="bg-slate-900 border border-emerald-500/40 text-emerald-300 text-xs px-2.5 py-1.5 rounded-xl font-bold focus:outline-none cursor-pointer"
                       >
-                        <option value="MULTIPLE_CHOICE">▲ Múltipla Escolha</option>
+                        <option value="MULTIPLE_CHOICE">▲ Múltipla Escolha (1 Correta)</option>
+                        <option value="MULTI_SELECT">☑ Múltipla Escolha (Várias Corretas)</option>
+                        <option value="MATCHING">⇄ Associação de Colunas / Pares</option>
                         <option value="TRUE_FALSE">✓/✗ Verdadeiro ou Falso</option>
                         <option value="FAST_ANSWER">✎ Resposta Curta</option>
                         <option value="SLIDER">⎚ Slider Numérico</option>
@@ -896,7 +1037,7 @@ export const AvalManager: React.FC = () => {
                       type="button"
                       onClick={() => handleSaveToPersonalBank(q)}
                       className="text-slate-500 hover:text-amber-400 p-1.5 rounded-lg transition-colors cursor-pointer"
-                      title="Salvar esta questão no meu Acervo Pessoal"
+                      title="Salvar no Banco Pessoal"
                     >
                       <BookmarkPlus className="w-4 h-4" />
                     </button>
@@ -922,16 +1063,14 @@ export const AvalManager: React.FC = () => {
                 <div className="p-3 bg-slate-900/60 border border-slate-800 border-dashed rounded-2xl flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <ImageIcon className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs text-slate-300 font-medium">
-                      Foto / Esquema ilustrativo (opcional)
-                    </span>
+                    <span className="text-xs text-slate-300 font-medium">Foto / Esquema ilustrativo (opcional)</span>
                   </div>
 
                   {q.imageUrl ? (
                     <div className="relative">
                       <img
                         src={formatImageUrl(q.imageUrl)}
-                        alt="Preview da Questão"
+                        alt=""
                         onError={(e) => {
                           (e.target as HTMLImageElement).style.display = 'none';
                         }}
@@ -941,7 +1080,6 @@ export const AvalManager: React.FC = () => {
                         type="button"
                         onClick={() => handleUpdateQuestion(qIdx, 'imageUrl', '')}
                         className="absolute -top-1.5 -right-1.5 bg-red-600 text-white p-0.5 rounded-full cursor-pointer hover:bg-red-500 shadow-md"
-                        title="Remover imagem"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -959,6 +1097,7 @@ export const AvalManager: React.FC = () => {
                   )}
                 </div>
 
+                {/* 1. MÚLTIPLA ESCOLHA TRADICIONAL (1 CORRETA) */}
                 {q.type === 'MULTIPLE_CHOICE' && (
                   <div className="space-y-2 pt-1">
                     <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
@@ -977,9 +1116,7 @@ export const AvalManager: React.FC = () => {
                             required
                             placeholder={`Alternativa ${String.fromCharCode(65 + optIdx)}`}
                             value={q.options[optIdx]?.text || ''}
-                            onChange={(e) =>
-                              handleUpdateOptionText(qIdx, optIdx, e.target.value)
-                            }
+                            onChange={(e) => handleUpdateOptionText(qIdx, optIdx, e.target.value)}
                             className="w-full bg-transparent text-xs text-white focus:outline-none uppercase font-bold"
                           />
                           <input
@@ -995,6 +1132,126 @@ export const AvalManager: React.FC = () => {
                   </div>
                 )}
 
+                {/* 2. MULTI_SELECT (MÚLTIPLA SELEÇÃO COM CHECKBOXES) */}
+                {q.type === 'MULTI_SELECT' && (
+                  <div className="space-y-2 pt-1 animate-fade-in">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-1">
+                        <CheckSquare className="w-3.5 h-3.5" />
+                        <span>Marque TODAS as alternativas corretas (Checkboxes):</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        {q.options.filter((o) => o.isCorrect).length} marcada(s) como correta(s)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {[0, 1, 2, 3].map((optIdx) => (
+                        <div
+                          key={optIdx}
+                          className={`p-2.5 rounded-xl border flex items-center gap-2 transition-all ${
+                            q.options[optIdx]?.isCorrect
+                              ? 'bg-indigo-950/40 border-indigo-500 ring-1 ring-indigo-500/50'
+                              : 'bg-slate-900/80 border-slate-800'
+                          }`}
+                        >
+                          <span className="w-5 h-5 rounded-md bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 flex items-center justify-center font-black text-[10px]">
+                            {String.fromCharCode(65 + optIdx)}
+                          </span>
+                          <input
+                            required
+                            placeholder={`Alternativa ${String.fromCharCode(65 + optIdx)}`}
+                            value={q.options[optIdx]?.text || ''}
+                            onChange={(e) => handleUpdateOptionText(qIdx, optIdx, e.target.value)}
+                            className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                          />
+                          <label className="flex items-center gap-1 shrink-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(q.options[optIdx]?.isCorrect)}
+                              onChange={() => handleToggleMultiSelectOption(qIdx, optIdx)}
+                              className="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
+                            />
+                            <span className="text-[10px] font-bold text-slate-300">Correta</span>
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. MATCHING (ASSOCIAÇÃO DE COLUNAS/PARES) */}
+                {q.type === 'MATCHING' && (
+                  <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3 animate-fade-in">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
+                        <ArrowRightLeft className="w-3.5 h-3.5" />
+                        <span>Defina os Pares Correspondentes (Coluna Esquerda ⇄ Coluna Direita):</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAddMatchingPair(qIdx)}
+                        className="text-[11px] bg-teal-600/20 hover:bg-teal-600/30 text-teal-300 border border-teal-500/30 px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3 h-3" /> Adicionar Par
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {(q.matchingPairs || []).map((pair, pIdx) => (
+                        <div
+                          key={pair.id || pIdx}
+                          className="grid grid-cols-1 sm:grid-cols-11 gap-2 items-center bg-slate-950 p-2.5 rounded-xl border border-slate-800"
+                        >
+                          <div className="sm:col-span-5">
+                            <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
+                              Termo / Conceito {pIdx + 1} (Coluna A)
+                            </label>
+                            <input
+                              required
+                              placeholder="Ex: NR-12 ou Tacômetro"
+                              value={pair.left}
+                              onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'left', e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-bold focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-1 flex justify-center py-1 sm:py-0">
+                            <span className="w-6 h-6 rounded-full bg-teal-500/10 text-teal-400 flex items-center justify-center font-bold text-xs">
+                              ⇄
+                            </span>
+                          </div>
+
+                          <div className="sm:col-span-4">
+                            <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
+                              Definição / Relação (Coluna B)
+                            </label>
+                            <input
+                              required
+                              placeholder="Ex: Segurança em Máquinas ou Mede RPM"
+                              value={pair.right}
+                              onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'right', e.target.value)}
+                              className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-medium focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMatchingPair(qIdx, pIdx)}
+                              className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer"
+                              title="Remover par"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 4. VERDADEIRO OU FALSO */}
                 {q.type === 'TRUE_FALSE' && (
                   <div className="space-y-2 pt-1">
                     <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
@@ -1046,6 +1303,7 @@ export const AvalManager: React.FC = () => {
                   </div>
                 )}
 
+                {/* 5. RESPOSTA CURTA */}
                 {q.type === 'FAST_ANSWER' && (
                   <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
                     <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -1055,9 +1313,7 @@ export const AvalManager: React.FC = () => {
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       <div>
-                        <label className="text-[10px] font-bold text-slate-400">
-                          Resposta Principal *
-                        </label>
+                        <label className="text-[10px] font-bold text-slate-400">Resposta Principal *</label>
                         <input
                           required
                           placeholder="Termo exato"
@@ -1088,6 +1344,7 @@ export const AvalManager: React.FC = () => {
                   </div>
                 )}
 
+                {/* 6. SLIDER NUMÉRICO */}
                 {q.type === 'SLIDER' && (
                   <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
                     <span className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -1101,9 +1358,7 @@ export const AvalManager: React.FC = () => {
                         <input
                           type="number"
                           value={q.sliderConfig.min}
-                          onChange={(e) =>
-                            handleUpdateSliderConfig(qIdx, 'min', Number(e.target.value))
-                          }
+                          onChange={(e) => handleUpdateSliderConfig(qIdx, 'min', Number(e.target.value))}
                           className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
                         />
                       </div>
@@ -1112,9 +1367,7 @@ export const AvalManager: React.FC = () => {
                         <input
                           type="number"
                           value={q.sliderConfig.max}
-                          onChange={(e) =>
-                            handleUpdateSliderConfig(qIdx, 'max', Number(e.target.value))
-                          }
+                          onChange={(e) => handleUpdateSliderConfig(qIdx, 'max', Number(e.target.value))}
                           className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
                         />
                       </div>
@@ -1124,35 +1377,25 @@ export const AvalManager: React.FC = () => {
                           type="text"
                           placeholder="bar, ton, °C, %"
                           value={q.sliderConfig.unit}
-                          onChange={(e) =>
-                            handleUpdateSliderConfig(qIdx, 'unit', e.target.value)
-                          }
+                          onChange={(e) => handleUpdateSliderConfig(qIdx, 'unit', e.target.value)}
                           className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs uppercase"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-emerald-400 uppercase">
-                          Gabarito Alvo *
-                        </label>
+                        <label className="text-[10px] font-bold text-emerald-400 uppercase">Gabarito Alvo *</label>
                         <input
                           type="number"
                           value={q.sliderConfig.target}
-                          onChange={(e) =>
-                            handleUpdateSliderConfig(qIdx, 'target', Number(e.target.value))
-                          }
+                          onChange={(e) => handleUpdateSliderConfig(qIdx, 'target', Number(e.target.value))}
                           className="w-full mt-1 bg-slate-950 border border-emerald-500/70 p-2 rounded-xl text-white text-xs font-mono font-bold"
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-slate-400 uppercase">
-                          Tolerância (±)
-                        </label>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase">Tolerância (±)</label>
                         <input
                           type="number"
                           value={q.sliderConfig.tolerance}
-                          onChange={(e) =>
-                            handleUpdateSliderConfig(qIdx, 'tolerance', Number(e.target.value))
-                          }
+                          onChange={(e) => handleUpdateSliderConfig(qIdx, 'tolerance', Number(e.target.value))}
                           className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
                         />
                       </div>
@@ -1160,6 +1403,7 @@ export const AvalManager: React.FC = () => {
                   </div>
                 )}
 
+                {/* 7. PUZZLE / ORDENAÇÃO */}
                 {q.type === 'PUZZLE' && (
                   <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
                     <span className="text-xs font-bold text-purple-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -1169,10 +1413,7 @@ export const AvalManager: React.FC = () => {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {[0, 1, 2, 3].map((stepIdx) => (
-                        <div
-                          key={stepIdx}
-                          className="p-2.5 bg-slate-950 border border-slate-700 rounded-xl flex items-center gap-2"
-                        >
+                        <div key={stepIdx} className="p-2.5 bg-slate-950 border border-slate-700 rounded-xl flex items-center gap-2">
                           <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
                             {stepIdx + 1}º
                           </span>
@@ -1180,9 +1421,7 @@ export const AvalManager: React.FC = () => {
                             required
                             placeholder={`${stepIdx + 1}ª Etapa...`}
                             value={q.options[stepIdx]?.text || ''}
-                            onChange={(e) =>
-                              handleUpdateOptionText(qIdx, stepIdx, e.target.value)
-                            }
+                            onChange={(e) => handleUpdateOptionText(qIdx, stepIdx, e.target.value)}
                             className="w-full bg-transparent text-xs text-white focus:outline-none font-bold uppercase"
                           />
                         </div>
@@ -1240,7 +1479,7 @@ export const AvalManager: React.FC = () => {
         </form>
       </div>
 
-      {/* ⚡ LISTAGEM DE AVALIAÇÕES FORMAIS CADASTRADAS COM FILTRO POR DISCIPLINA */}
+      {/* BANCO DE AVALIAÇÕES FORMAIS CADASTRADAS */}
       <div className="bg-slate-900/60 border border-slate-800/90 p-6 rounded-3xl space-y-4 shadow-xl backdrop-blur-md">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
           <div>
@@ -1253,7 +1492,6 @@ export const AvalManager: React.FC = () => {
             </p>
           </div>
 
-          {/* ⚡ SELETOR DE DISCIPLINA PARA FILTRAR AS AVALIAÇÕES */}
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <Filter className="w-4 h-4 text-emerald-400 shrink-0" />
             <select
@@ -1276,7 +1514,6 @@ export const AvalManager: React.FC = () => {
           </div>
         </div>
 
-        {/* EMPTY STATE ESPECÍFICO QUANDO NÃO HÁ ITENS PARA A DISCIPLINA */}
         {filteredEvaluations.length === 0 ? (
           <div className="p-8 border border-dashed border-slate-800 rounded-3xl text-center space-y-2.5 bg-slate-950/40">
             <BookOpen className="w-8 h-8 text-slate-600 mx-auto" />
@@ -1286,15 +1523,6 @@ export const AvalManager: React.FC = () => {
             <p className="text-xs text-slate-500 max-w-sm mx-auto">
               Crie uma avaliação formal com pesos e gabarito preenchendo o formulário acima e selecionando esta disciplina vinculada.
             </p>
-            {filterSubjectId !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => setFilterSubjectId('ALL')}
-                className="text-xs text-emerald-400 hover:text-emerald-300 underline font-bold cursor-pointer pt-1"
-              >
-                Ver todas as disciplinas
-              </button>
-            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1364,11 +1592,6 @@ export const AvalManager: React.FC = () => {
                       <span className="text-emerald-300 font-bold">{ev.subject?.name || 'Geral'}</span> •{' '}
                       <strong className="text-emerald-400">{ev.questions?.length || 0} questões</strong>
                     </p>
-                    {ev.isPublic && (
-                      <span className="inline-flex items-center gap-1 text-[10px] bg-teal-500/10 text-teal-300 border border-teal-500/30 px-2 py-0.5 rounded-md mt-2 uppercase font-bold">
-                        <Globe className="w-3 h-3" /> Público ({ev.knowledgeArea || 'Geral'})
-                      </span>
-                    )}
                   </div>
                 </div>
               </div>
@@ -1377,83 +1600,27 @@ export const AvalManager: React.FC = () => {
         )}
       </div>
 
-      {/* MODAL DE PUBLICAÇÃO GLOBAL */}
-      {isPublishModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 max-w-md w-full space-y-5 shadow-2xl relative">
-            <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <Globe className="w-5 h-5 text-teal-400" />
-              <span>Publicar no Repositório Global</span>
-            </h3>
-            
-            <p className="text-xs text-slate-400">
-              Compartilhe a prova <strong className="text-white">{quizToPublish?.title}</strong> com outros instrutores da rede.
-            </p>
+      <ActivitySavedModal
+        isOpen={savedModalData.isOpen}
+        onClose={() => setSavedModalData((prev) => ({ ...prev, isOpen: false }))}
+        title={savedModalData.title}
+        type={savedModalData.type}
+        questionsCount={savedModalData.questionsCount}
+        totalTimeMinutes={savedModalData.durationMinutes}
+      />
 
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-400 mb-1">Área de Conhecimento *</label>
-                <select
-                  value={knowledgeArea}
-                  onChange={(e) => setKnowledgeArea(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none font-bold cursor-pointer"
-                >
-                  <option value="Segurança do Trabalho">Segurança do Trabalho</option>
-                  <option value="Mecânica Pesada">Mecânica Pesada</option>
-                  <option value="Logística">Logística</option>
-                  <option value="Eletromecânica">Eletromecânica</option>
-                  <option value="Automação">Automação</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-400 mb-1">Tags (separadas por vírgula) *</label>
-                <input
-                  type="text"
-                  placeholder="Ex: nr-12, escavadeira, inspecao"
-                  value={tagsInput}
-                  onChange={(e) => setTagsInput(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsPublishModalOpen(false)}
-                className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmPublish}
-                disabled={publishing}
-                className="flex-1 bg-teal-600 hover:bg-teal-500 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-lg shadow-teal-600/30 cursor-pointer disabled:opacity-50"
-              >
-                {publishing ? 'Salvando...' : quizToPublish?.isPublic ? 'Atualizar / Despublicar' : 'Publicar Agora'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL DE IMPORTAÇÃO IA */}
       <AiImportModal
         isOpen={isAiModalOpen}
         onClose={() => setIsAiModalOpen(false)}
         onImportData={handleImportFromAi}
       />
 
-      {/* MODAL DE IMPRESSÃO DA AVALIAÇÃO FORMAL EM PDF */}
       <ExamPrintModal
         isOpen={isPrintModalOpen}
         onClose={() => setIsPrintModalOpen(false)}
         exam={printExamData}
       />
 
-      {/* MODAL DO BANCO PESSOAL DE QUESTÕES */}
       <PersonalQuestionBankModal
         isOpen={isQuestionBankOpen}
         onClose={() => setIsQuestionBankOpen(false)}

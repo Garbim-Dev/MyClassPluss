@@ -17,6 +17,20 @@ function formatSliderConfig(config: any): string | undefined {
   return typeof config === 'string' ? config : JSON.stringify(config);
 }
 
+function formatMatchingPairs(pairs: any): string | undefined {
+  if (!pairs) return undefined;
+  return typeof pairs === 'string' ? pairs : JSON.stringify(pairs);
+}
+
+// ⚡ Garante no mínimo 60s de resposta ou acrescenta +30s se for menor ou igual a 45s
+function adjustTimeLimitSeconds(rawTime: any): number {
+  const parsed = Number(rawTime) || 30;
+  if (parsed <= 45) {
+    return Math.max(parsed + 30, 60);
+  }
+  return parsed;
+}
+
 @Injectable()
 export class QuizService {
   constructor(private readonly prisma: PrismaService) {}
@@ -36,10 +50,11 @@ export class QuizService {
             title: q.title,
             imageUrl: q.imageUrl || undefined,
             type: q.type as any,
-            timeLimitSeconds: Number(q.timeLimitSeconds) || 30,
+            timeLimitSeconds: adjustTimeLimitSeconds(q.timeLimitSeconds),
             points: q.points || 1000,
             order: idx + 1,
             sliderConfig: formatSliderConfig(q.sliderConfig),
+            matchingPairs: formatMatchingPairs((q as any).matchingPairs),
             options: {
               create:
                 q.options?.map((opt, oIdx) => ({
@@ -98,10 +113,11 @@ export class QuizService {
               title: q.title,
               imageUrl: q.imageUrl || undefined,
               type: q.type as any,
-              timeLimitSeconds: Number(q.timeLimitSeconds) || 30,
+              timeLimitSeconds: adjustTimeLimitSeconds(q.timeLimitSeconds),
               points: q.points || 1000,
               order: idx + 1,
               sliderConfig: formatSliderConfig(q.sliderConfig),
+              matchingPairs: formatMatchingPairs((q as any).matchingPairs),
               options: {
                 create:
                   q.options?.map((opt, oIdx) => ({
@@ -264,7 +280,7 @@ export class QuizService {
     }
   }
 
-  // ⚡ 1. Listar Repositório Global
+  // 1. Listar Repositório Global
   async findGlobalRepository(query?: { area?: string; tag?: string; search?: string }) {
     const where: any = { isPublic: true };
 
@@ -294,7 +310,7 @@ export class QuizService {
     });
   }
 
-  // ⚡ 2. Publicar ou despublicar no Repositório Global
+  // 2. Publicar ou despublicar no Repositório Global
   async togglePublish(id: string, teacherId: string, data: { isPublic: boolean; knowledgeArea?: string; tags?: string[] }) {
     const quiz = await this.prisma.quiz.findUnique({ where: { id } });
     if (!quiz) throw new NotFoundException('Atividade não encontrada.');
@@ -313,7 +329,7 @@ export class QuizService {
     });
   }
 
-  // ⚡ 3. Clonar Quiz do Repositório Global
+  // 3. Clonar Quiz do Repositório Global
   async cloneQuiz(id: string, newTeacherId: string, newSubjectId?: string) {
     const sourceQuiz = await this.prisma.quiz.findUnique({
       where: { id },
@@ -342,12 +358,13 @@ export class QuizService {
             title: q.title,
             imageUrl: q.imageUrl,
             type: q.type,
-            timeLimitSeconds: q.timeLimitSeconds,
+            timeLimitSeconds: adjustTimeLimitSeconds(q.timeLimitSeconds),
             points: q.points,
             weight: q.weight,
             order: q.order,
             justification: q.justification,
-            sliderConfig: q.sliderConfig ?? undefined,
+            sliderConfig: q.sliderConfig ? (typeof q.sliderConfig === 'string' ? JSON.parse(q.sliderConfig) : q.sliderConfig) : undefined,
+            matchingPairs: (q as any).matchingPairs ? (typeof (q as any).matchingPairs === 'string' ? JSON.parse((q as any).matchingPairs) : (q as any).matchingPairs) : undefined,
             options: {
               create: q.options.map((opt) => ({
                 text: opt.text,

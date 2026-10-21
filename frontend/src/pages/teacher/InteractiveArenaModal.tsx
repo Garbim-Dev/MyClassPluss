@@ -25,6 +25,8 @@ import {
   HelpCircle,
   Layers,
   Shuffle,
+  CheckSquare,
+  ArrowRightLeft,
 } from 'lucide-react';
 
 type ArenaTheme = 'CYBER_BLUE' | 'GRAPHITE' | 'CLEAN_LIGHT' | 'NEON_ARENA';
@@ -32,6 +34,14 @@ type ArenaTheme = 'CYBER_BLUE' | 'GRAPHITE' | 'CLEAN_LIGHT' | 'NEON_ARENA';
 interface OptionItem {
   text: string;
   isCorrect?: boolean;
+  correctOrder?: number;
+  originalIndex?: number;
+}
+
+interface MatchingPairItem {
+  id: string;
+  left: string;
+  right: string;
 }
 
 interface QuestionDetails {
@@ -40,6 +50,7 @@ interface QuestionDetails {
   type: string;
   justification?: string;
   options?: OptionItem[];
+  matchingPairs?: MatchingPairItem[];
   timeLimitSeconds?: number;
   sliderConfig?: any;
 }
@@ -47,6 +58,7 @@ interface QuestionDetails {
 interface QuizResultsData {
   leaderboard?: any[];
   correctIndex?: number;
+  correctIndexes?: number[];
   answerStats?: {
     type?: string;
     red: number;
@@ -64,6 +76,8 @@ interface QuizResultsData {
     sliderTolerance?: number;
     sliderUnit?: string;
     isTrueCorrect?: boolean;
+    correctIndexes?: number[];
+    matchingPairs?: MatchingPairItem[];
   };
 }
 
@@ -106,7 +120,7 @@ function shuffleArray<T>(array: T[]): T[] {
   const result = [...array];
   for (let i = result.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [result[j], result[j]] = [result[j], result[i]];
+    [result[j], result[i]] = [result[j], result[i]];
   }
   return result;
 }
@@ -178,7 +192,7 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
   const rawImage = quizImage || currentQuestionData?.imageUrl;
   const activeImage = formatImageUrl(rawImage);
 
-  // ⚡ Bloqueia o scroll do body quando a arena abre para isolar como tela limpa
+  // Bloqueia o scroll do body quando a arena abre
   useEffect(() => {
     if (isOpen) {
       document.body.style.overflow = 'hidden';
@@ -242,7 +256,7 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
     if (questionType === 'PUZZLE' && currentQuestionData?.options && currentQuestionData.options.length > 0) {
       const mapped = currentQuestionData.options.map((opt, idx) => ({
         text: opt.text,
-        correctIndex: idx,
+        correctIndex: opt.correctOrder ?? opt.originalIndex ?? idx,
       }));
       setShuffledPuzzleSteps(shuffleArray(mapped));
     } else {
@@ -499,8 +513,18 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
     } catch (e) {}
   }
 
+  // Resolução dos pares da modalidade MATCHING
+  const matchingPairs: MatchingPairItem[] = currentQuestionData?.matchingPairs
+    ? (Array.isArray(currentQuestionData.matchingPairs)
+        ? currentQuestionData.matchingPairs
+        : typeof currentQuestionData.matchingPairs === 'string'
+        ? JSON.parse(currentQuestionData.matchingPairs)
+        : [])
+    : [];
+
   const renderQuestionBody = () => {
     switch (questionType) {
+      // 1. MÚLTIPLA ESCOLHA CLÁSSICA (1 CORRETA)
       case 'MULTIPLE_CHOICE':
         return (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 w-full">
@@ -538,6 +562,114 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
               <span className="text-sm md:text-base font-black text-white leading-snug break-words whitespace-normal flex-1 uppercase tracking-wide">
                 {optGreen}
               </span>
+            </div>
+          </div>
+        );
+
+      // 2. MULTI_SELECT (MÚLTIPLA SELEÇÃO NO TELÃO)
+      case 'MULTI_SELECT':
+        return (
+          <div className="w-full space-y-3">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wider text-indigo-400 bg-indigo-500/10 border border-indigo-500/30 px-3 py-1 rounded-full w-fit mx-auto">
+              <CheckSquare className="w-4 h-4" />
+              <span>Múltipla Escolha • Assinale todas as corretas no celular</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 w-full">
+              <div className="min-h-[82px] p-4 rounded-2xl border-2 flex items-center gap-3.5 bg-red-950/50 border-red-500/60 shadow-lg backdrop-blur-sm">
+                <span className="w-8 h-8 rounded-xl bg-red-600 flex items-center justify-center font-black text-white text-sm shrink-0 shadow-md">
+                  ▲
+                </span>
+                <span className="text-sm md:text-base font-black text-white leading-snug break-words whitespace-normal flex-1 uppercase tracking-wide">
+                  {optRed}
+                </span>
+                <span className="w-5 h-5 rounded border border-red-400/60 flex items-center justify-center text-[10px] text-red-300 shrink-0">
+                  ☑
+                </span>
+              </div>
+
+              <div className="min-h-[82px] p-4 rounded-2xl border-2 flex items-center gap-3.5 bg-blue-950/50 border-blue-500/60 shadow-lg backdrop-blur-sm">
+                <span className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center font-black text-white text-sm shrink-0 shadow-md">
+                  ◆
+                </span>
+                <span className="text-sm md:text-base font-black text-white leading-snug break-words whitespace-normal flex-1 uppercase tracking-wide">
+                  {optBlue}
+                </span>
+                <span className="w-5 h-5 rounded border border-blue-400/60 flex items-center justify-center text-[10px] text-blue-300 shrink-0">
+                  ☑
+                </span>
+              </div>
+
+              <div className="min-h-[82px] p-4 rounded-2xl border-2 flex items-center gap-3.5 bg-amber-950/50 border-amber-500/60 shadow-lg backdrop-blur-sm">
+                <span className="w-8 h-8 rounded-xl bg-amber-500 flex items-center justify-center font-black text-slate-950 text-sm shrink-0 shadow-md">
+                  ●
+                </span>
+                <span className="text-sm md:text-base font-black text-white leading-snug break-words whitespace-normal flex-1 uppercase tracking-wide">
+                  {optYellow}
+                </span>
+                <span className="w-5 h-5 rounded border border-amber-400/60 flex items-center justify-center text-[10px] text-amber-300 shrink-0">
+                  ☑
+                </span>
+              </div>
+
+              <div className="min-h-[82px] p-4 rounded-2xl border-2 flex items-center gap-3.5 bg-emerald-950/50 border-emerald-500/60 shadow-lg backdrop-blur-sm">
+                <span className="w-8 h-8 rounded-xl bg-emerald-600 flex items-center justify-center font-black text-white text-sm shrink-0 shadow-md">
+                  ■
+                </span>
+                <span className="text-sm md:text-base font-black text-white leading-snug break-words whitespace-normal flex-1 uppercase tracking-wide">
+                  {optGreen}
+                </span>
+                <span className="w-5 h-5 rounded border border-emerald-400/60 flex items-center justify-center text-[10px] text-emerald-300 shrink-0">
+                  ☑
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+
+      // 3. MATCHING (ASSOCIAÇÃO DE COLUNAS NO TELÃO)
+      case 'MATCHING':
+        return (
+          <div className="w-full space-y-3">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wider text-teal-400 bg-teal-500/10 border border-teal-500/30 px-3 py-1 rounded-full w-fit mx-auto">
+              <ArrowRightLeft className="w-4 h-4" />
+              <span>Associação de Colunas • Conecte os pares no celular</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-4xl mx-auto">
+              {/* Coluna A */}
+              <div className="space-y-2 bg-slate-950/60 p-4 rounded-2xl border border-slate-800">
+                <span className="text-[11px] font-black uppercase tracking-wider text-teal-400 block text-center mb-1">
+                  Coluna A (Termos / Normas)
+                </span>
+                {matchingPairs.map((p, idx) => (
+                  <div key={idx} className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2.5">
+                    <span className="w-6 h-6 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-500/30 flex items-center justify-center font-black text-xs shrink-0">
+                      #{idx + 1}
+                    </span>
+                    <span className="text-xs md:text-sm font-black text-white uppercase tracking-wide truncate">
+                      {p.left}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Coluna B */}
+              <div className="space-y-2 bg-slate-950/60 p-4 rounded-2xl border border-slate-800">
+                <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 block text-center mb-1">
+                  Coluna B (Definições / Relações)
+                </span>
+                {matchingPairs.map((p, idx) => (
+                  <div key={idx} className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2.5">
+                    <span className="w-6 h-6 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center font-black text-xs shrink-0">
+                      ⇄
+                    </span>
+                    <span className="text-xs md:text-sm font-medium text-slate-200 uppercase tracking-wide truncate">
+                      {p.right}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         );
@@ -642,14 +774,10 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
       className={`fixed inset-0 z-[9999] flex flex-col justify-between p-4 md:p-6 select-none overflow-hidden font-sans h-screen w-screen transition-colors duration-500 ${themeStyles.root}`}
       style={{ margin: 0, top: 0, left: 0 }}
     >
-      {/* ========================================================================= */}
-      {/* ⚡ FUNDO DE ARENA: LOGOS ESPALHADAS (WALLPAPER PATTERN) COM TOM CLARO */}
-      {/* ========================================================================= */}
+      {/* FUNDO DE ARENA */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none z-0">
-        {/* Aura de iluminação superior suave */}
         <div className={`absolute -top-32 left-1/2 -translate-x-1/2 w-[800px] h-[350px] bg-gradient-to-b ${themeStyles.glowTop} blur-[130px] rounded-full`} />
 
-        {/* Mosaico com várias logos repetidas em tom claro e sutil */}
         <div
           className={`absolute inset-0 ${themeStyles.patternOpacity}`}
           style={{
@@ -662,7 +790,6 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
           }}
         />
 
-        {/* Vinheta radial para manter o centro e as bordas confortáveis para leitura */}
         <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/30 pointer-events-none" />
       </div>
 
@@ -857,7 +984,7 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
           </div>
         )}
 
-        {/* ESTÁGIO 3: ARENA / DEVOLUTIVA CONDICIONAL / PÓDIO */}
+        {/* ESTÁGIO 3: ARENA / DEVOLUTIVA / PÓDIO */}
         {arenaStage === 'PLAYING' && (
           showingStats ? (
             <div className="bg-slate-900/95 border border-blue-500/40 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl backdrop-blur-xl animate-fade-in max-w-5xl mx-auto w-full text-center">
@@ -900,10 +1027,20 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   accuracyRate: 0,
                   sliderTarget: parsedSlider.target,
                   sliderUnit: parsedSlider.unit,
+                  correctIndexes: [],
+                  matchingPairs: matchingPairs,
                 };
 
                 const total = Math.max(stats.totalAnswers || answersCount, 1);
                 const correctIdx = quizResults?.correctIndex ?? currentQuestionData?.options?.findIndex((o) => o.isCorrect);
+                
+                // Índices corretos para MULTI_SELECT
+                const correctIndexesList: number[] = 
+                  quizResults?.correctIndexes ||
+                  stats?.correctIndexes ||
+                  (currentQuestionData?.options || [])
+                    .map((opt, idx) => (opt.isCorrect ? idx : -1))
+                    .filter((idx) => idx !== -1);
 
                 // 1. VERDADEIRO OU FALSO
                 if (questionType === 'TRUE_FALSE') {
@@ -1012,11 +1149,65 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   );
                 }
 
-                // 3. PUZZLE / ORDENAÇÃO
+                // 3. DEVOLUTIVA DE MATCHING (ASSOCIAÇÃO DE COLUNAS)
+                if (questionType === 'MATCHING') {
+                  const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
+                  const pairsToDisplay = stats.matchingPairs && stats.matchingPairs.length > 0
+                    ? stats.matchingPairs
+                    : matchingPairs;
+
+                  return (
+                    <div className="max-w-3xl mx-auto py-4 space-y-6 text-center animate-fade-in">
+                      <div className="p-6 bg-slate-950/80 border border-teal-500/40 rounded-3xl shadow-xl space-y-2">
+                        <span className="text-xs font-black uppercase text-teal-300 tracking-wider flex items-center justify-center gap-1.5">
+                          <ArrowRightLeft className="w-4 h-4" /> TAXA DE ASSOCIAÇÃO CORRETA DA TURMA
+                        </span>
+                        <div className="text-6xl font-black text-white font-mono">{accuracy}%</div>
+                        <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
+                          {stats.totalCorrect ?? 0} DE {total} ALUNOS CONECTARAM TODOS OS PARES PERFEITAMENTE
+                        </p>
+                      </div>
+
+                      <div className="space-y-2 text-left">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 block text-center">
+                          GABARITO OFICIAL DAS ASSOCIAÇÕES (COLUNA A ⇄ COLUNA B):
+                        </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {pairsToDisplay.map((p, pIdx) => (
+                            <div
+                              key={pIdx}
+                              className="bg-slate-950 border border-teal-500/30 p-3 rounded-2xl flex items-center justify-between gap-2 shadow-md"
+                            >
+                              <span className="text-xs font-black text-teal-300 uppercase tracking-wide truncate">
+                                {p.left}
+                              </span>
+                              <span className="text-xs text-slate-500 font-bold">⇄</span>
+                              <span className="text-xs font-bold text-slate-200 uppercase tracking-wide truncate">
+                                {p.right}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                // ⚡ 4. PUZZLE / ORDENAÇÃO (ORDEM OFICIAL CORRETA DO GABARITO)
                 if (questionType === 'PUZZLE') {
                   const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
-                  const officialOrder = (currentQuestionData?.options || []).map((o) => o.text);
-                  const displayOrder = officialOrder.length > 0 ? officialOrder : [puz1, puz2, puz3, puz4].filter(Boolean);
+                  
+                  // ⚡ Garante ordenação estrita do 1º ao 4º baseado em correctOrder / originalIndex
+                  const sortedOptions = [...(currentQuestionData?.options || [])].sort((a: any, b: any) => {
+                    const orderA = Number(a.correctOrder ?? a.originalIndex ?? 0);
+                    const orderB = Number(b.correctOrder ?? b.originalIndex ?? 0);
+                    return orderA - orderB;
+                  });
+
+                  const officialOrder = sortedOptions.map((o) => o.text);
+                  const displayOrder = officialOrder.length > 0 
+                    ? officialOrder 
+                    : [puz1, puz2, puz3, puz4].filter(Boolean);
 
                   return (
                     <div className="max-w-3xl mx-auto py-4 space-y-6 text-center">
@@ -1052,7 +1243,7 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   );
                 }
 
-                // 4. RESPOSTA CURTA
+                // 5. RESPOSTA CURTA
                 if (questionType === 'FAST_ANSWER') {
                   const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
                   const acceptedTerms = (currentQuestionData?.options || []).map((o) => o.text).filter(Boolean);
@@ -1079,52 +1270,91 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   );
                 }
 
-                // 5. MÚLTIPLA ESCOLHA
+                // 6. MÚLTIPLA ESCOLHA & MULTI_SELECT (DISTRIBUIÇÃO DE VOTOS EM BARRAS)
+                const isMultiSelect = questionType === 'MULTI_SELECT';
                 const pctRed = Math.round((stats.red / total) * 100);
                 const pctBlue = Math.round((stats.blue / total) * 100);
                 const pctYellow = Math.round((stats.yellow / total) * 100);
                 const pctGreen = Math.round((stats.green / total) * 100);
 
                 const bars = [
-                  { label: '▲', text: optRed, count: stats.red, pct: pctRed, bg: 'bg-red-600', isCorrect: correctIdx === 0 },
-                  { label: '◆', text: optBlue, count: stats.blue, pct: pctBlue, bg: 'bg-blue-600', isCorrect: correctIdx === 1 },
-                  { label: '●', text: optYellow, count: stats.yellow, pct: pctYellow, bg: 'bg-amber-500', isCorrect: correctIdx === 2 },
-                  { label: '■', text: optGreen, count: stats.green, pct: pctGreen, bg: 'bg-emerald-600', isCorrect: correctIdx === 3 },
+                  { 
+                    label: '▲', 
+                    text: optRed, 
+                    count: stats.red, 
+                    pct: pctRed, 
+                    bg: 'bg-red-600', 
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(0) : correctIdx === 0 
+                  },
+                  { 
+                    label: '◆', 
+                    text: optBlue, 
+                    count: stats.blue, 
+                    pct: pctBlue, 
+                    bg: 'bg-blue-600', 
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(1) : correctIdx === 1 
+                  },
+                  { 
+                    label: '●', 
+                    text: optYellow, 
+                    count: stats.yellow, 
+                    pct: pctYellow, 
+                    bg: 'bg-amber-500', 
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(2) : correctIdx === 2 
+                  },
+                  { 
+                    label: '■', 
+                    text: optGreen, 
+                    count: stats.green, 
+                    pct: pctGreen, 
+                    bg: 'bg-emerald-600', 
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(3) : correctIdx === 3 
+                  },
                 ];
 
                 return (
-                  <div className="grid grid-cols-4 gap-3 sm:gap-6 pt-6 pb-2 items-end h-64 sm:h-72">
-                    {bars.map((bar, idx) => (
-                      <div key={idx} className="flex flex-col items-center h-full justify-end group">
-                        {bar.isCorrect && (
-                          <span className="mb-2 text-[10px] font-black uppercase tracking-wider text-emerald-300 bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 rounded-full animate-bounce">
-                            ✓ CORRETA
+                  <div className="space-y-4">
+                    {isMultiSelect && (
+                      <span className="text-xs font-black uppercase tracking-wider text-indigo-400 bg-indigo-500/10 border border-indigo-500/30 px-3 py-1 rounded-full inline-block">
+                        Gabarito Múltiplo: {correctIndexesList.length} opções corretas destacadas
+                      </span>
+                    )}
+
+                    <div className="grid grid-cols-4 gap-3 sm:gap-6 pt-2 pb-2 items-end h-64 sm:h-72">
+                      {bars.map((bar, idx) => (
+                        <div key={idx} className="flex flex-col items-center h-full justify-end group">
+                          {bar.isCorrect && (
+                            <span className="mb-2 text-[10px] font-black uppercase tracking-wider text-emerald-300 bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 rounded-full animate-bounce">
+                              ✓ CORRETA
+                            </span>
+                          )}
+
+                          <span className="text-sm sm:text-base font-black text-white font-mono mb-1">
+                            {bar.pct}%
                           </span>
-                        )}
 
-                        <span className="text-sm sm:text-base font-black text-white font-mono mb-1">
-                          {bar.pct}%
-                        </span>
-
-                        <div className="w-full bg-slate-950 rounded-2xl p-1.5 flex flex-col justify-end border border-slate-800 h-44">
-                          <div
-                            style={{ height: `${Math.max(bar.pct, 8)}%` }}
-                            className={`w-full ${bar.bg} rounded-xl transition-all duration-1000 flex flex-col items-center justify-between py-1.5 shadow-lg relative overflow-hidden`}
-                          >
-                            <span className="text-[10px] font-black text-white/90 uppercase">
-                              {bar.count}
-                            </span>
-                            <span className="text-xs sm:text-sm font-black text-white">
-                              {bar.label}
-                            </span>
+                          <div className="w-full bg-slate-950 rounded-2xl p-1.5 flex flex-col justify-end border border-slate-800 h-44">
+                            <div
+                              style={{ height: `${Math.max(bar.pct, 8)}%` }}
+                              className={`w-full ${bar.bg} rounded-xl transition-all duration-1000 flex flex-col items-center justify-between py-1.5 shadow-lg relative overflow-hidden ${
+                                bar.isCorrect ? 'ring-2 ring-emerald-400' : ''
+                              }`}
+                            >
+                              <span className="text-[10px] font-black text-white/90 uppercase">
+                                {bar.count}
+                              </span>
+                              <span className="text-xs sm:text-sm font-black text-white">
+                                {bar.label}
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        <span className="text-[11px] font-black text-slate-200 mt-2 line-clamp-2 max-w-[120px] leading-tight uppercase tracking-wide">
-                          {bar.text || `OPÇÃO ${idx + 1}`}
-                        </span>
-                      </div>
-                    ))}
+                          <span className="text-[11px] font-black text-slate-200 mt-2 line-clamp-2 max-w-[120px] leading-tight uppercase tracking-wide">
+                            {bar.text || `OPÇÃO ${idx + 1}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 );
               })()}

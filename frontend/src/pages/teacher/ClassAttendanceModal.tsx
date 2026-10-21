@@ -1,6 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../../services/api';
-import { Users, Calendar, Check, X, AlertCircle, Loader2, Save, UserCheck, ShieldAlert } from 'lucide-react';
+import { MergeStudentsModal } from './MergeStudentsModal';
+import {
+  Users,
+  Calendar,
+  Check,
+  X,
+  AlertCircle,
+  Loader2,
+  Save,
+  UserCheck,
+  ShieldAlert,
+  Info,
+  GitMerge,
+} from 'lucide-react';
 
 interface ClassAttendanceModalProps {
   isOpen: boolean;
@@ -8,6 +21,8 @@ interface ClassAttendanceModalProps {
   classId: string | null;
   classCode: string;
   courseName: string;
+  startDate?: string;
+  endDate?: string;
 }
 
 interface StudentAttendanceItem {
@@ -23,45 +38,97 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
   classId,
   classCode,
   courseName,
+  startDate,
+  endDate,
 }) => {
+  const getTodayIso = () => {
+    const d = new Date();
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
   const [students, setStudents] = useState<StudentAttendanceItem[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split('T')[0] // Data de hoje padrão (YYYY-MM-DD)
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayIso);
+  const [minDate, setMinDate] = useState<string>('');
+  const [maxDate, setMaxDate] = useState<string>('');
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Busca os alunos matriculados e a chamada da data selecionada (se já houver)
+  // ⚡ Estado para abrir o Modal de Mesclagem diretamente de dentro da Chamada
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState<boolean>(false);
+
+  const dateInputRef = useRef<HTMLInputElement>(null);
+
+  const formatDisplayDate = (isoStr: string) => {
+    if (!isoStr) return '';
+    const parts = isoStr.split('-');
+    if (parts.length === 3) {
+      return `${parts[2]}/${parts[1]}/${parts[0]}`;
+    }
+    return isoStr;
+  };
+
+  // Carrega as datas de início e término da turma para travar o calendário
+  useEffect(() => {
+    if (!isOpen || !classId) return;
+
+    const fetchClassPeriod = async () => {
+      try {
+        if (startDate && endDate) {
+          setMinDate(startDate.substring(0, 10));
+          setMaxDate(endDate.substring(0, 10));
+          return;
+        }
+
+        const res = await api.get(`/academic/classes/${classId}`);
+        const cData = res.data;
+        if (cData?.startDate) {
+          setMinDate(String(cData.startDate).substring(0, 10));
+        }
+        if (cData?.endDate) {
+          setMaxDate(String(cData.endDate).substring(0, 10));
+        }
+      } catch (err) {
+        console.warn('Não foi possível obter o intervalo de datas da turma:', err);
+      }
+    };
+
+    fetchClassPeriod();
+  }, [isOpen, classId, startDate, endDate]);
+
+  // Busca os alunos matriculados e a chamada da data selecionada
   const fetchClassStudentsAndAttendance = async () => {
     if (!classId) return;
     setLoading(true);
     setFeedbackMsg(null);
     try {
-      // 1. Busca alunos da turma
       const resStudents = await api.get(`/academic/classes/${classId}/students`);
       const list = resStudents.data || [];
 
-      // 2. Busca registros de chamada já salvos para esta data (se existirem)
       let existingAttendance: any[] = [];
       try {
         const resAtt = await api.get(`/academic/classes/${classId}/attendance`, {
           params: { date: selectedDate },
         });
-        existingAttendance = resAtt.data || [];
+        existingAttendance = resAtt.data?.records || resAtt.data || [];
       } catch (e) {
-        // Se ainda não houver chamada salva para hoje, segue padrão
+        // Sem chamada anterior nesta data
       }
 
-      // Mapeia os alunos ordenados alfabeticamente com o status correspondente
       const mapped: StudentAttendanceItem[] = list
         .map((s: any) => {
-          const foundRecord = existingAttendance.find((att: any) => att.userId === s.studentId);
+          const uId = String(s.studentId || s.userId || s.id);
+          const foundRecord = existingAttendance.find(
+            (att: any) => String(att.userId || att.studentId) === uId
+          );
           return {
-            userId: s.studentId,
-            name: s.name,
-            email: s.email,
-            status: foundRecord ? foundRecord.status : 'PRESENTE', // Padrão é PRESENTE
+            userId: uId,
+            name: s.name || 'Aluno',
+            email: s.email || '',
+            status: foundRecord ? foundRecord.status : 'PRESENTE',
           };
         })
         .sort((a: any, b: any) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'accent' }));
@@ -81,7 +148,20 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
     }
   }, [isOpen, classId, selectedDate]);
 
-  // Alterna o status do aluno (PRESENTE -> FALTA -> JUSTIFICADO -> PRESENTE)
+  const handleOpenCalendar = () => {
+    if (dateInputRef.current) {
+      if ('showPicker' in HTMLInputElement.prototype) {
+        try {
+          dateInputRef.current.showPicker();
+        } catch {
+          dateInputRef.current.focus();
+        }
+      } else {
+        dateInputRef.current.focus();
+      }
+    }
+  };
+
   const handleToggleStatus = (userId: string) => {
     setStudents((prev) =>
       prev.map((s) => {
@@ -96,12 +176,10 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
     );
   };
 
-  // Marcar todos como Presente ou Falta em lote
   const handleMarkAll = (status: 'PRESENTE' | 'FALTA') => {
     setStudents((prev) => prev.map((s) => ({ ...s, status })));
   };
 
-  // Salvar a chamada no backend
   const handleSaveAttendance = async () => {
     if (!classId) return;
     setSaving(true);
@@ -113,10 +191,11 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
         records: students.map((s) => ({
           userId: s.userId,
           status: s.status,
+          isPresent: s.status === 'PRESENTE',
         })),
       });
 
-      setFeedbackMsg({ type: 'success', text: 'Chamada salva com sucesso!' });
+      setFeedbackMsg({ type: 'success', text: `Chamada de ${formatDisplayDate(selectedDate)} salva com sucesso!` });
       setTimeout(() => {
         setFeedbackMsg(null);
       }, 3000);
@@ -141,7 +220,7 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
       <div className="bg-[#0b1120] border border-slate-800 rounded-3xl w-full max-w-4xl h-[90vh] shadow-2xl overflow-hidden text-slate-100 flex flex-col">
         
         {/* CABEÇALHO */}
-        <div className="p-6 bg-[#080d1a] border-b border-slate-800 flex items-center justify-between">
+        <div className="p-6 bg-[#080d1a] border-b border-slate-800 flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-blue-600/20 text-blue-400 border border-blue-500/30 rounded-xl">
               <UserCheck className="w-6 h-6" />
@@ -154,27 +233,78 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
             </div>
           </div>
 
-          <button
-            onClick={onClose}
-            className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {/* ⚡ BOTÃO DE UNIFICAR ALUNOS DIRETO DA CHAMADA */}
+            <button
+              type="button"
+              onClick={() => setIsMergeModalOpen(true)}
+              disabled={students.length < 2}
+              className="bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-40 shadow-sm"
+              title="Detectou alunos duplicados? Clique aqui para unificar cadastros e frequências"
+            >
+              <GitMerge className="w-4 h-4 text-purple-400" />
+              <span>Unificar Alunos</span>
+            </button>
+
+            <button
+              onClick={onClose}
+              className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors cursor-pointer ml-1"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* BARRA DE FILTRO DE DATA E AÇÕES RÁPIDAS */}
         <div className="bg-slate-900/80 px-6 py-4 border-b border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 px-3 py-2 rounded-xl">
-              <Calendar className="w-4 h-4 text-blue-400" />
-              <span className="text-xs text-slate-400 font-medium">Data da Aula:</span>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div className="relative">
+              <div
+                onClick={handleOpenCalendar}
+                className="flex items-center gap-2 bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-blue-500/60 px-3.5 py-2 rounded-xl transition-all cursor-pointer shadow-inner group select-none"
+                title={
+                  minDate && maxDate
+                    ? `Período do curso: ${formatDisplayDate(minDate)} a ${formatDisplayDate(maxDate)}`
+                    : 'Clique para alterar a data da aula'
+                }
+              >
+                <Calendar className="w-4 h-4 text-blue-400 group-hover:scale-110 transition-transform" />
+                <span className="text-xs text-slate-400 font-medium">Data da Aula:</span>
+                <span className="text-xs font-bold text-white font-mono">
+                  {formatDisplayDate(selectedDate)}
+                </span>
+              </div>
+
               <input
+                ref={dateInputRef}
                 type="date"
+                min={minDate || undefined}
+                max={maxDate || undefined}
                 value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setSelectedDate(e.target.value);
+                  }
+                }}
+                className="absolute inset-0 opacity-0 pointer-events-none w-full h-full"
               />
             </div>
+
+            {(minDate || maxDate) && (
+              <div className="hidden lg:flex items-center gap-1.5 text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 px-3 py-1.5 rounded-xl font-medium">
+                <Info className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                <span>
+                  Período:{' '}
+                  <strong className="text-slate-200">
+                    {minDate ? formatDisplayDate(minDate) : '--'}
+                  </strong>{' '}
+                  a{' '}
+                  <strong className="text-slate-200">
+                    {maxDate ? formatDisplayDate(maxDate) : '--'}
+                  </strong>
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
@@ -204,7 +334,11 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
                 : 'bg-red-950/60 border border-red-800 text-red-300'
             }`}
           >
-            {feedbackMsg.type === 'success' ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />}
+            {feedbackMsg.type === 'success' ? (
+              <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            )}
             <span>{feedbackMsg.text}</span>
           </div>
         )}
@@ -214,7 +348,7 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
           {loading ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-500 text-xs space-y-2">
               <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
-              <span>Carregando lista de alunos da turma...</span>
+              <span>Carregando dados da chamada para esta data...</span>
             </div>
           ) : students.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-2">
@@ -308,6 +442,25 @@ export const ClassAttendanceModal: React.FC<ClassAttendanceModalProps> = ({
         </div>
 
       </div>
+
+      {/* ⚡ MODAL DE UNIFICAÇÃO ACOPLADO DIRETAMENTE AO DIÁRIO DE CHAMADA */}
+      <MergeStudentsModal
+        isOpen={isMergeModalOpen}
+        onClose={() => setIsMergeModalOpen(false)}
+        classId={classId || ''}
+        classCode={classCode}
+        students={students.map((s) => ({
+          id: s.userId,
+          userId: s.userId,
+          name: s.name,
+          email: s.email,
+        }))}
+        onMergeSuccess={() => {
+          fetchClassStudentsAndAttendance();
+        }}
+      />
     </div>
   );
 };
+
+export default ClassAttendanceModal;

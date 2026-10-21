@@ -325,7 +325,6 @@ export class AcademicService {
 
     const realClassId = academicClass.id;
 
-    // Limpa a memória ativa do WebSocket imediatamente
     try {
       this.sessionGateway.clearRoomMemory(realClassId);
       if (academicClass.code) {
@@ -333,6 +332,7 @@ export class AcademicService {
       }
     } catch (e) {}
 
+    await this.prisma.attendance.deleteMany({ where: { classId: realClassId } }).catch(() => {});
     await this.prisma.examSubmission.deleteMany({ where: { classId: realClassId } });
     await this.prisma.enrollment.deleteMany({ where: { classId: realClassId } });
     await this.prisma.classModule.deleteMany({ where: { classId: realClassId } });
@@ -402,7 +402,6 @@ export class AcademicService {
       },
     });
 
-    // Filtra para garantir que apenas matrículas com usuários válidos e existentes sejam computadas
     return classes.map((c) => {
       const validEnrollments = c.enrollments.filter((e) => e.user !== null && e.user !== undefined);
       return {
@@ -442,6 +441,7 @@ export class AcademicService {
     return enrollments.map((e) => ({
       enrollmentId: e.id,
       studentId: e.user.id,
+      userId: e.user.id,
       name: e.user.name,
       document: (e.user as any).document || null,
       email: e.user.email,
@@ -503,13 +503,11 @@ export class AcademicService {
 
   // ⚡ REMOVER MATRÍCULA DO ALUNO (LIMPEZA TOTAL DO BANCO E DA SALA AO VIVO)
   async removeStudentEnrollment(enrollmentId: string) {
-    // 1. Tenta encontrar a matrícula pelo ID direto
     let enrollment = await this.prisma.enrollment.findUnique({
       where: { id: enrollmentId },
       select: { id: true, userId: true, classId: true },
     });
 
-    // 2. Se não achar por ID direto (ou se for o userId passado por engano), faz busca ampla
     if (!enrollment) {
       enrollment = await this.prisma.enrollment.findFirst({
         where: {
@@ -523,14 +521,12 @@ export class AcademicService {
     }
 
     if (enrollment) {
-      const { userId, classId, id } = enrollment;
+      const { userId, classId } = enrollment;
 
-      // Limpa da memória WebSocket
       try {
         this.sessionGateway.removeStudentFromMemory(userId, classId);
       } catch (e) {}
 
-      // Remove todas as variações de matrícula desse aluno nessa turma (UUID e Code)
       await this.prisma.enrollment.deleteMany({
         where: {
           userId,
@@ -547,13 +543,171 @@ export class AcademicService {
     return { success: false, message: 'Matrícula não encontrada.' };
   }
 
+  // =========================================================================
+  // ⚡ MESCLAR / UNIFICAR ALUNOS DUPLICADOS EM UMA TURMA
+  // =========================================================================
+  async mergeStudentsInClass(
+    classId: string,
+    targetUserId: string,
+    sourceUserId: string,
+  ) {
+    if (targetUserId === sourceUserId) {
+      throw new BadRequestException('O aluno principal e o duplicado não podem ser a mesma pessoa.');
+    }
+
+    const targetClass = await this.prisma.class.findFirst({
+      where: {
+        OR: [{ id: classId }, { code: classId }],
+      },
+      select: { id: true, code: true },
+    });
+
+    if (!targetClass) {
+      throw new NotFoundException('Turma não encontrada para realização da mesclagem.');
+    }
+
+    const realClassId = targetClass.id;
+    const realClassCode = targetClass.code;
+
+    const [targetUser, sourceUser] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: targetUserId } }),
+      this.prisma.user.findUnique({ where: { id: sourceUserId } }),
+    ]);
+
+    if (!targetUser || !sourceUser) {
+      throw new NotFoundException('Um ou ambos os cadastros de alunos não foram localizados.');
+    }
+
+    return await this.prisma.$transaction(async (tx) => {
+      // 1. Migra ou resolve sobreposição no diário de presença (Attendance)
+      const sourceAttendances = await tx.attendance.findMany({
+        where: { classId: realClassId, userId: sourceUserId },
+      });
+
+      for (const att of sourceAttendances) {
+        const targetRecord = await tx.attendance.findFirst({
+          where: { classId: realClassId, userId: targetUserId, date: att.date },
+        });
+
+        if (!targetRecord) {
+          await tx.attendance.update({
+            where: { id: att.id },
+            data: { userId: targetUserId },
+          });
+        } else {
+          // Prioriza PRESENTE se algum dos dois estava presente no dia
+          if (att.status === 'PRESENTE' && targetRecord.status !== 'PRESENTE') {
+            await tx.attendance.update({
+              where: { id: targetRecord.id },
+              data: { status: 'PRESENTE' },
+            });
+          }
+          await tx.attendance.delete({ where: { id: att.id } });
+        }
+      }
+
+      // 2. Migra Submissões de Avaliações Formais (ExamSubmission)
+      const sourceSubmissions = await tx.examSubmission.findMany({
+        where: {
+          userId: sourceUserId,
+          OR: [{ classId: realClassId }, { classId: realClassCode }],
+        },
+      });
+
+      for (const sub of sourceSubmissions) {
+        const targetSubmission = await tx.examSubmission.findFirst({
+          where: {
+            userId: targetUserId,
+            quizId: sub.quizId,
+            OR: [{ classId: realClassId }, { classId: realClassCode }],
+          },
+        });
+
+        if (!targetSubmission) {
+          await tx.examSubmission.update({
+            where: { id: sub.id },
+            data: { userId: targetUserId, classId: realClassId },
+          });
+        } else {
+          // Se ambos possuem submissão para a mesma avaliação, preserva a maior nota
+          const subGrade = Number(sub.totalScore ?? 0);
+          const targetGrade = Number(targetSubmission.totalScore ?? 0);
+
+          if (subGrade > targetGrade) {
+            await (tx as any).examAnswer?.deleteMany({ where: { submissionId: targetSubmission.id } }).catch(() => {});
+            await tx.examSubmission.delete({ where: { id: targetSubmission.id } });
+            await tx.examSubmission.update({
+              where: { id: sub.id },
+              data: { userId: targetUserId, classId: realClassId },
+            });
+          } else {
+            await (tx as any).examAnswer?.deleteMany({ where: { submissionId: sub.id } }).catch(() => {});
+            await tx.examSubmission.delete({ where: { id: sub.id } });
+          }
+        }
+      }
+
+      // 3. Migra respostas de quizzes interativos (QuizAnswer / Answer)
+      await (tx as any).quizAnswer?.updateMany({
+        where: { userId: sourceUserId },
+        data: { userId: targetUserId },
+      }).catch(() => {});
+
+      await (tx as any).answer?.updateMany({
+        where: { userId: sourceUserId },
+        data: { userId: targetUserId },
+      }).catch(() => {});
+
+      // 4. Copia documento para o Aluno Principal caso esteja sem
+      const sourceDoc = (sourceUser as any).document;
+      const targetDoc = (targetUser as any).document;
+
+      if (!targetDoc && sourceDoc) {
+        await tx.user.update({
+          where: { id: targetUserId },
+          data: { document: sourceDoc } as any,
+        });
+      }
+
+      // 5. Remove a matrícula do aluno duplicado nesta turma
+      await tx.enrollment.deleteMany({
+        where: {
+          userId: sourceUserId,
+          OR: [{ classId: realClassId }, { class: { code: realClassId } }],
+        },
+      });
+
+      // 6. Limpa a presença em memória ao vivo do socket
+      try {
+        this.sessionGateway.removeStudentFromMemory(sourceUserId, realClassId);
+        if (realClassCode) {
+          this.sessionGateway.removeStudentFromMemory(sourceUserId, realClassCode);
+        }
+      } catch (e) {}
+
+      // 7. Se o usuário duplicado for temporário e sem outras matrículas, remove com segurança
+      const otherEnrollmentsCount = await tx.enrollment.count({
+        where: { userId: sourceUserId },
+      });
+
+      if (otherEnrollmentsCount === 0 && sourceUser.email?.includes('@aluno.myclasspluss.com')) {
+        await tx.user.delete({ where: { id: sourceUserId } }).catch(() => {});
+      }
+
+      return {
+        success: true,
+        message: `Cadastros unificados com sucesso. Histórico pedagógico atribuído a ${targetUser.name}.`,
+      };
+    });
+  }
+
   async listSubjects() {
     return this.prisma.subject.findMany({
       orderBy: { name: 'asc' },
     });
   }
   
-  // ⚡ QR CODE DE ACESSO À TURMA (COM PIN E CÓDIGO DA TURMA INJETADOS NA URL)
+  // ⚡ QR CODE DE ACESSO À TURMA
   async getClassQrCode(classId: string, serverIp?: string) {
     const targetClass = await this.prisma.class.findFirst({
       where: {
@@ -623,7 +777,6 @@ export class AcademicService {
     const currentSubject = classData.modules.find((m) => m.subjectId === targetSubjectId)?.subject || null;
     const subjectName = currentSubject?.name || 'Conhecimentos Gerais';
 
-    // 2. Busca todas as submissões registradas para esta turma
     const examSubmissions = await this.prisma.examSubmission.findMany({
       where: {
         OR: [
@@ -640,7 +793,6 @@ export class AcademicService {
       orderBy: { submittedAt: 'desc' },
     });
 
-    // 3. Unifica alunos: quem já está matriculado + quem realizou avaliações/quizzes na sala
     const allUsersMap = new Map<string, any>();
 
     classData.enrollments.forEach((e) => {
@@ -657,7 +809,6 @@ export class AcademicService {
 
     const studentsList = Array.from(allUsersMap.values());
 
-    // 4. Consolidação aluno por aluno na escala de 0,0 a 10,0
     const studentsReport = studentsList.map((student, index) => {
       const studentName = student?.name || student?.email || `Aluno #${index + 1}`;
 
@@ -678,7 +829,6 @@ export class AcademicService {
         const correct = Number(sub.totalCorrect ?? 0);
         const totalQ = Number(sub.totalQuestions ?? 1) || 1;
         
-        // ⚡ Nota individual de cada atividade (0 a 10)
         let grade = 0.0;
         if (sub.totalScore !== undefined && sub.totalScore !== null) {
           grade = Number(Number(sub.totalScore).toFixed(1));
@@ -713,8 +863,6 @@ export class AcademicService {
         }
       });
 
-      // ⚡⚡ CÁLCULO DA MÉDIA DA DISCIPLINA ⚡⚡
-      // Soma de todas as notas / (Qtd de Avaliações + Qtd de Quizzes + Qtd de Atividades)
       const totalActivitiesCount = examsCompleted.length + quizzesCompleted.length + practicesCompleted.length;
       
       const finalGrade = totalActivitiesCount > 0
@@ -777,7 +925,7 @@ export class AcademicService {
     };
   }
 
-  // ⚡ BOLETIM E RELATÓRIO FORMATIVO INDIVIDUAL DO ALUNO (BUSCA ROBUSTA)
+  // ⚡ BOLETIM E RELATÓRIO FORMATIVO INDIVIDUAL DO ALUNO
   async getStudentReport(userId: string) {
     if (!userId || userId.trim() === '' || userId === 'undefined' || userId === 'null') {
       return { student: null, subjects: [], totalSubmissions: 0 };
@@ -786,7 +934,6 @@ export class AcademicService {
     const cleanInput = userId.trim();
     const cleanDoc = cleanInput.replace(/\D/g, '');
 
-    // 1. Encontra o usuário por qualquer identificador possível
     const userRecords = await (this.prisma.user as any).findMany({
       where: {
         OR: [
@@ -804,7 +951,6 @@ export class AcademicService {
       ? userRecords.map((u: any) => u.id) 
       : [cleanInput];
 
-    // 2. Busca todas as submissões de avaliações, quizzes e práticas deste aluno
     const submissions = await this.prisma.examSubmission.findMany({
       where: {
         userId: { in: targetUserIds },
@@ -829,7 +975,6 @@ export class AcademicService {
       orderBy: { submittedAt: 'desc' },
     });
 
-    // Agrupamento por disciplina
     const subjectsMap = new Map<string, {
       subjectId: string;
       subjectName: string;
@@ -891,7 +1036,6 @@ export class AcademicService {
       }
     });
 
-    // Consolidação final por disciplina
     const subjectsReport = Array.from(subjectsMap.values()).map((subj) => {
       const totalActivities = subj.exams.length + subj.quizzes.length + subj.practices.length;
       const finalSubjectGrade = totalActivities > 0
@@ -984,7 +1128,9 @@ export class AcademicService {
     };
   }
 
-  // ⚡ SUBMISSÃO DA AVALIAÇÃO FORMAL E ATIVIDADE PRÁTICA (REGRA: 10.0 / TOTAL_QUESTÕES)
+  // =========================================================================
+  // ⚡ SUBMISSÃO DA AVALIAÇÃO FORMAL COM CORREÇÃO DE TODAS AS 7 MODALIDADES
+  // =========================================================================
   async submitFormalExam(body: {
     quizId: string;
     userId: string;
@@ -1088,10 +1234,14 @@ export class AcademicService {
         rawValue === undefined ||
         rawValue === null ||
         rawValue === '' ||
-        (Array.isArray(rawValue) && rawValue.length === 0);
+        (Array.isArray(rawValue) && rawValue.length === 0) ||
+        (typeof rawValue === 'object' && Object.keys(rawValue).length === 0);
+
+      const qTypeStr = String(q.type as any);
 
       if (!isBlank) {
-        if (q.type === 'TRUE_FALSE' || q.type === 'MULTIPLE_CHOICE') {
+        // Modalidades de Alternativa Única
+        if (qTypeStr === 'TRUE_FALSE' || qTypeStr === 'MULTIPLE_CHOICE') {
           const matchedById = q.options.find((opt) => opt.id === String(rawValue));
           if (matchedById) {
             isCorrect = Boolean(matchedById.isCorrect);
@@ -1099,13 +1249,58 @@ export class AcademicService {
             const numericIdx = Number(rawValue);
             if (!isNaN(numericIdx) && q.options[numericIdx]) {
               isCorrect = Boolean(q.options[numericIdx].isCorrect);
+            } else {
+              const matchedByText = q.options.find(
+                (opt) => opt.text.trim().toLowerCase() === String(rawValue).trim().toLowerCase(),
+              );
+              if (matchedByText) {
+                isCorrect = Boolean(matchedByText.isCorrect);
+              }
             }
           }
-        } else if (q.type === 'FAST_ANSWER') {
+        } 
+        // ⚡ Modalidade: MULTI_SELECT (Múltipla Seleção)
+        else if (qTypeStr === 'MULTI_SELECT') {
+          const targetCorrectIds = q.options.filter((o) => o.isCorrect).map((o) => o.id);
+          const targetCorrectTexts = q.options.filter((o) => o.isCorrect).map((o) => o.text.trim().toLowerCase());
+          const studentSelections: string[] = Array.isArray(rawValue)
+            ? rawValue.map((v: any) => String(v).trim().toLowerCase())
+            : [String(rawValue).trim().toLowerCase()];
+
+          const allExpectedChosen = targetCorrectIds.every(
+            (id, idx) => studentSelections.includes(id.toLowerCase()) || studentSelections.includes(targetCorrectTexts[idx]),
+          );
+          const noIncorrectChosen = studentSelections.every((sel) => {
+            return targetCorrectIds.some((id) => id.toLowerCase() === sel) || targetCorrectTexts.includes(sel);
+          });
+
+          isCorrect = allExpectedChosen && noIncorrectChosen && targetCorrectIds.length > 0;
+        } 
+        // ⚡ Modalidade: MATCHING (Associação de Colunas/Pares)
+        else if (qTypeStr === 'MATCHING') {
+          let expectedPairs: any[] = [];
+          try {
+            expectedPairs = Array.isArray((q as any).matchingPairs)
+              ? (q as any).matchingPairs
+              : JSON.parse((q as any).matchingPairs || '[]');
+          } catch (e) {
+            expectedPairs = [];
+          }
+
+          if (expectedPairs.length > 0 && typeof rawValue === 'object') {
+            const studentMap = rawValue as { [leftId: string]: string };
+            const correctPairsCount = Object.entries(studentMap).filter(([leftId, rightId]) => leftId === rightId).length;
+            isCorrect = correctPairsCount === expectedPairs.length;
+          }
+        } 
+        // Modalidade: FAST_ANSWER (Digitação de termo)
+        else if (qTypeStr === 'FAST_ANSWER') {
           const cleanAnswer = String(rawValue).trim().toLowerCase();
           const validKeywords = q.options.map((opt) => opt.text.trim().toLowerCase());
           isCorrect = validKeywords.includes(cleanAnswer);
-        } else if (q.type === 'SLIDER') {
+        } 
+        // Modalidade: SLIDER (Faixa numérica e tolerância)
+        else if (qTypeStr === 'SLIDER') {
           try {
             const conf = typeof q.sliderConfig === 'string' ? JSON.parse(q.sliderConfig) : q.sliderConfig;
             const target = Number(conf?.target ?? 50);
@@ -1115,7 +1310,9 @@ export class AcademicService {
           } catch (e) {
             isCorrect = false;
           }
-        } else if (q.type === 'PUZZLE') {
+        } 
+        // Modalidade: PUZZLE (Ordenação sequencial)
+        else if (qTypeStr === 'PUZZLE') {
           const correctOrderTexts = [...q.options]
             .sort((a, b) => (a.correctOrder ?? 0) - (b.correctOrder ?? 0))
             .map((opt) => opt.text.trim().toLowerCase());
@@ -1158,7 +1355,7 @@ export class AcademicService {
     finalGrade = Math.max(0.0, Math.min(10.0, finalGrade));
     const isApproved = finalGrade >= 7.0;
 
-    // 6. Salva a submissão
+    // 6. Salva a submissão no banco de dados
     const submissionData: any = {
       quizId: body.quizId,
       userId: targetUserId,
@@ -1183,7 +1380,7 @@ export class AcademicService {
       data: submissionData,
     });
 
-    // ⚡ 7. Notificação ao vivo via Socket
+    // ⚡ 7. Notificação ao vivo via WebSocket
     try {
       const roomToNotify = validClassId || body.classId || 'all';
       const livePayload = {
@@ -1633,7 +1830,7 @@ export class AcademicService {
     });
   }
 
-  // ⚡ SALVAR NOVA QUESTÃO NO ACERVO PESSOAL
+  // ⚡ SALVAR NOVA QUESTÃO NO ACERVO PESSOAL (COM SUPORTE A MATCHING E MULTI_SELECT)
   async createPersonalQuestion(teacherId: string, data: any) {
     const cleanTags = (data.tags || [])
       .map((t: string) => t.trim().toLowerCase())
@@ -1651,6 +1848,7 @@ export class AcademicService {
         isFavorite: Boolean(data.isFavorite),
         options: data.options || [],
         sliderConfig: data.sliderConfig || null,
+        matchingPairs: data.matchingPairs || null,
       },
     });
   }

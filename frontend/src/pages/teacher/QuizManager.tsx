@@ -6,6 +6,7 @@ import { PratManager } from './PratManager';
 import { ExamPrintModal } from './ExamPrintModal';
 import { PersonalQuestionBankModal } from './PersonalQuestionBankModal';
 import { useFormAutoSave } from '../../hooks/useFormAutoSave';
+import { ActivitySavedModal } from '../../components/modals/ActivitySavedModal';
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -32,10 +33,26 @@ import {
   Printer,
   Filter,
   BookOpen,
+  CheckSquare,
+  ArrowRightLeft,
 } from 'lucide-react';
 
-type QuestionType = 'MULTIPLE_CHOICE' | 'TRUE_FALSE' | 'FAST_ANSWER' | 'SLIDER' | 'PUZZLE';
+type QuestionType = 
+  | 'MULTIPLE_CHOICE' 
+  | 'TRUE_FALSE' 
+  | 'FAST_ANSWER' 
+  | 'SLIDER' 
+  | 'PUZZLE' 
+  | 'MULTI_SELECT' 
+  | 'MATCHING';
+
 type ActivityType = 'QUIZ_INTERATIVO' | 'AVALIACAO' | 'ATIVIDADE';
+
+interface MatchingPairItem {
+  id: string;
+  left: string;
+  right: string;
+}
 
 interface QuestionDraft {
   id: string;
@@ -55,6 +72,7 @@ interface QuestionDraft {
     tolerance: number;
     unit: string;
   };
+  matchingPairs: MatchingPairItem[];
 }
 
 export const QuizManager: React.FC = () => {
@@ -66,7 +84,7 @@ export const QuizManager: React.FC = () => {
   const [quizzes, setQuizzes] = useState<any[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
 
-  // ⚡ Filtro exclusivo para a listagem de quizzes por disciplina
+  // Filtro exclusivo para a listagem de quizzes por disciplina
   const [filterSubjectId, setFilterSubjectId] = useState<string>('ALL');
 
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
@@ -85,6 +103,20 @@ export const QuizManager: React.FC = () => {
   const [printExamData, setPrintExamData] = useState<any | null>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
 
+  // Estado do Modal de Conclusão / Atividade Salva com Sucesso
+  const [savedModalData, setSavedModalData] = useState<{
+    isOpen: boolean;
+    title: string;
+    type: string;
+    questionsCount: number;
+    quizId?: string;
+  }>({
+    isOpen: false,
+    title: '',
+    type: 'QUIZ_INTERATIVO',
+    questionsCount: 0,
+  });
+
   const createInitialQuestion = (id: string): QuestionDraft => ({
     id,
     title: '',
@@ -101,6 +133,11 @@ export const QuizManager: React.FC = () => {
     tfCorrectIndex: 1,
     shortAnswerKeywords: ['', '', ''],
     sliderConfig: { min: 0, max: 100, target: 50, tolerance: 0, unit: 'bar' },
+    matchingPairs: [
+      { id: '1', left: '', right: '' },
+      { id: '2', left: '', right: '' },
+      { id: '3', left: '', right: '' },
+    ],
   });
 
   const [questions, setQuestions] = useState<QuestionDraft[]>([createInitialQuestion('1')]);
@@ -159,7 +196,6 @@ export const QuizManager: React.FC = () => {
     fetchData();
   }, []);
 
-  // ⚡ FILTRAGEM PRECISA DOS QUIZZES PELA DISCIPLINA SELECIONADA
   const filteredQuizzes = useMemo(() => {
     if (filterSubjectId === 'ALL') {
       return quizzes;
@@ -199,11 +235,55 @@ export const QuizManager: React.FC = () => {
     setQuestions(updated);
   };
 
+  // Alternativa única (Múltipla Escolha Padrão)
   const handleSetCorrectOption = (qIndex: number, optIndex: number) => {
     const updated = [...questions];
     updated[qIndex].options.forEach((opt, idx) => {
       opt.isCorrect = idx === optIndex;
     });
+    setQuestions(updated);
+  };
+
+  // Múltiplas Alternativas Corretas (MULTI_SELECT)
+  const handleToggleMultiSelectOption = (qIndex: number, optIndex: number) => {
+    const updated = [...questions];
+    updated[qIndex].options[optIndex].isCorrect = !updated[qIndex].options[optIndex].isCorrect;
+    setQuestions(updated);
+  };
+
+  // Funções de Gestão de Pares de Associação (MATCHING)
+  const handleUpdateMatchingPair = (
+    qIndex: number,
+    pairIndex: number,
+    side: 'left' | 'right',
+    value: string
+  ) => {
+    const updated = [...questions];
+    updated[qIndex].matchingPairs[pairIndex][side] = value;
+    setQuestions(updated);
+  };
+
+  const handleAddMatchingPair = (qIndex: number) => {
+    const updated = [...questions];
+    if (updated[qIndex].matchingPairs.length >= 6) {
+      alert('Máximo de 6 pares por questão de associação.');
+      return;
+    }
+    updated[qIndex].matchingPairs.push({
+      id: Date.now().toString(),
+      left: '',
+      right: '',
+    });
+    setQuestions(updated);
+  };
+
+  const handleRemoveMatchingPair = (qIndex: number, pairIndex: number) => {
+    const updated = [...questions];
+    if (updated[qIndex].matchingPairs.length <= 2) {
+      alert('Uma questão de associação deve ter no mínimo 2 pares.');
+      return;
+    }
+    updated[qIndex].matchingPairs = updated[qIndex].matchingPairs.filter((_, idx) => idx !== pairIndex);
     setQuestions(updated);
   };
 
@@ -231,6 +311,11 @@ export const QuizManager: React.FC = () => {
       tfCorrectIndex: savedQ.tfCorrectIndex ?? 1,
       shortAnswerKeywords: savedQ.shortAnswerKeywords || ['', '', ''],
       sliderConfig: savedQ.sliderConfig || { min: 0, max: 100, target: 50, tolerance: 0, unit: 'bar' },
+      matchingPairs: savedQ.matchingPairs || [
+        { id: '1', left: '', right: '' },
+        { id: '2', left: '', right: '' },
+        { id: '3', left: '', right: '' },
+      ],
     };
 
     setQuestions((prev) => [...prev, newQuestion]);
@@ -253,6 +338,7 @@ export const QuizManager: React.FC = () => {
         imageUrl: q.imageUrl,
         options: q.options,
         sliderConfig: q.sliderConfig,
+        matchingPairs: q.matchingPairs,
         tags,
         isFavorite: true,
       });
@@ -392,6 +478,19 @@ export const QuizManager: React.FC = () => {
           });
         }
 
+        let parsedMatching: MatchingPairItem[] = [
+          { id: '1', left: '', right: '' },
+          { id: '2', left: '', right: '' },
+          { id: '3', left: '', right: '' },
+        ];
+        if (q.matchingPairs && Array.isArray(q.matchingPairs)) {
+          parsedMatching = q.matchingPairs.map((p: any, pIdx: number) => ({
+            id: String(p.id || pIdx + 1),
+            left: p.left || '',
+            right: p.right || '',
+          }));
+        }
+
         return {
           id: (Date.now() + qIdx).toString(),
           title: q.title || '',
@@ -404,6 +503,7 @@ export const QuizManager: React.FC = () => {
           tfCorrectIndex: tfIdx,
           shortAnswerKeywords: keywords,
           sliderConfig: sliderParsed,
+          matchingPairs: parsedMatching,
         };
       });
 
@@ -453,18 +553,36 @@ export const QuizManager: React.FC = () => {
               defaultOpts[idx] = {
                 text: opt.text,
                 color: opt.color || defaultOpts[idx].color,
-                isCorrect: opt.isCorrect,
+                isCorrect: Boolean(opt.isCorrect),
                 correctOrder: opt.correctOrder ?? idx,
               };
             }
           });
         }
 
+        let parsedMatching: MatchingPairItem[] = [
+          { id: '1', left: '', right: '' },
+          { id: '2', left: '', right: '' },
+          { id: '3', left: '', right: '' },
+        ];
+        if (q.matchingPairs) {
+          try {
+            const m = typeof q.matchingPairs === 'string' ? JSON.parse(q.matchingPairs) : q.matchingPairs;
+            if (Array.isArray(m) && m.length > 0) {
+              parsedMatching = m.map((item: any, idx: number) => ({
+                id: String(item.id || idx + 1),
+                left: item.left || '',
+                right: item.right || '',
+              }));
+            }
+          } catch (e) {}
+        }
+
         return {
           id: q.id || Date.now().toString(),
           title: q.title,
           imageUrl: q.imageUrl || '',
-          type: q.type || 'MULTIPLE_CHOICE',
+          type: (q.type as QuestionType) || 'MULTIPLE_CHOICE',
           timeLimitSeconds: q.timeLimitSeconds || 30,
           weight: 2.5,
           justification: q.justification || '',
@@ -472,6 +590,7 @@ export const QuizManager: React.FC = () => {
           tfCorrectIndex: tfIdx,
           shortAnswerKeywords: keywords,
           sliderConfig: sliderParsed,
+          matchingPairs: parsedMatching,
         };
       });
 
@@ -510,6 +629,22 @@ export const QuizManager: React.FC = () => {
         setError(`Preencha o enunciado do item ${i + 1}.`);
         return;
       }
+
+      if (q.type === 'MULTI_SELECT') {
+        const correctCount = q.options.filter((o) => o.isCorrect).length;
+        if (correctCount === 0) {
+          setError(`Na questão ${i + 1} (Múltipla Seleção), marque pelo menos 1 alternativa correta.`);
+          return;
+        }
+      }
+
+      if (q.type === 'MATCHING') {
+        const hasEmptyPair = q.matchingPairs.some((p) => !p.left.trim() || !p.right.trim());
+        if (hasEmptyPair) {
+          setError(`Na questão ${i + 1} (Associação de Pares), preencha ambos os lados de todos os pares.`);
+          return;
+        }
+      }
     }
 
     setLoading(true);
@@ -523,7 +658,7 @@ export const QuizManager: React.FC = () => {
         questions: questions.map((q, idx) => {
           let formattedOptions: any[] = [];
 
-          if (q.type === 'MULTIPLE_CHOICE') {
+          if (q.type === 'MULTIPLE_CHOICE' || q.type === 'MULTI_SELECT') {
             formattedOptions = q.options.map((opt, oIdx) => ({
               text: opt.text || `Opção ${oIdx + 1}`,
               color: opt.color || (['red', 'blue', 'yellow', 'green'][oIdx] as string),
@@ -571,18 +706,36 @@ export const QuizManager: React.FC = () => {
                     step: 1,
                   }
                 : undefined,
+            matchingPairs:
+              q.type === 'MATCHING'
+                ? q.matchingPairs.map((p, pIdx) => ({
+                    id: p.id || String(pIdx + 1),
+                    left: p.left.trim(),
+                    right: p.right.trim(),
+                  }))
+                : undefined,
             options: formattedOptions,
           };
         }),
       };
 
+      let savedId = editingQuizId;
+
       if (editingQuizId) {
         await api.put(`/quizzes/${editingQuizId}`, payload);
-        alert('Quiz atualizado com sucesso com o gabarito protegido!');
       } else {
-        await api.post('/quizzes', payload);
-        alert('Quiz cadastrado com sucesso!');
+        const res = await api.post('/quizzes', payload);
+        savedId = res.data?.id;
       }
+
+      // ⚡ Abre o Modal Moderno de Atividade Salva com Sucesso
+      setSavedModalData({
+        isOpen: true,
+        title: title.trim(),
+        type: 'QUIZ_INTERATIVO',
+        questionsCount: questions.length,
+        quizId: savedId || undefined,
+      });
 
       handleCancelEdit();
       await fetchData();
@@ -703,7 +856,7 @@ export const QuizManager: React.FC = () => {
                   {editingQuizId ? 'Editando Quiz Interativo' : 'Criador de Quiz Interativo'}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Configure as opções coloridas com contagem regressiva por questão para a arena ao vivo.
+                  Configure as perguntas com contagem regressiva por rodada e gabarito protegido.
                 </p>
               </div>
             </div>
@@ -804,9 +957,11 @@ export const QuizManager: React.FC = () => {
                         <select
                           value={q.type}
                           onChange={(e) => handleUpdateQuestion(qIdx, 'type', e.target.value as QuestionType)}
-                          className="bg-slate-900 border border-purple-500/40 text-purple-300 text-xs px-2.5 py-1.5 rounded-xl font-bold focus:outline-none"
+                          className="bg-slate-900 border border-purple-500/40 text-purple-300 text-xs px-2.5 py-1.5 rounded-xl font-bold focus:outline-none cursor-pointer"
                         >
-                          <option value="MULTIPLE_CHOICE">▲ 4 Alternativas Coloridas</option>
+                          <option value="MULTIPLE_CHOICE">▲ 4 Alternativas Coloridas (1 Correta)</option>
+                          <option value="MULTI_SELECT">☑ Múltipla Escolha (Várias Corretas)</option>
+                          <option value="MATCHING">⇄ Associação de Colunas / Pares</option>
                           <option value="TRUE_FALSE">✓/✗ Verdadeiro ou Falso</option>
                           <option value="FAST_ANSWER">✎ Resposta Curta</option>
                           <option value="SLIDER">⎚ Slider Numérico</option>
@@ -819,7 +974,7 @@ export const QuizManager: React.FC = () => {
                         <select
                           value={q.timeLimitSeconds}
                           onChange={(e) => handleUpdateQuestion(qIdx, 'timeLimitSeconds', Number(e.target.value))}
-                          className="bg-slate-900 border border-slate-700 text-white text-xs px-2 py-1 rounded-lg focus:outline-none"
+                          className="bg-slate-900 border border-slate-700 text-white text-xs px-2 py-1 rounded-lg focus:outline-none cursor-pointer"
                         >
                           <option value={10}>10s</option>
                           <option value={20}>20s</option>
@@ -831,6 +986,7 @@ export const QuizManager: React.FC = () => {
                           <option value={300}>5 min</option>
                         </select>
                       </div>
+
                       <button
                         type="button"
                         onClick={() => handleSaveToPersonalBank(q)}
@@ -858,7 +1014,7 @@ export const QuizManager: React.FC = () => {
                     className="w-full bg-slate-900 border border-slate-800 focus:border-purple-500 p-3 rounded-xl text-white text-sm font-semibold focus:outline-none"
                   />
 
-                  {/* IMAGEM COM NORMALIZADOR DINÂMICO E SUPORTE A ERRO */}
+                  {/* IMAGEM COM PREVIEW E UPLOAD */}
                   <div className="p-3 bg-slate-900/60 border border-slate-800 border-dashed rounded-2xl flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <ImageIcon className="w-4 h-4 text-purple-400" />
@@ -897,10 +1053,11 @@ export const QuizManager: React.FC = () => {
                     )}
                   </div>
 
+                  {/* 1. MÚLTIPLA ESCOLHA TRADICIONAL (1 CORRETA) */}
                   {q.type === 'MULTIPLE_CHOICE' && (
                     <div className="space-y-2 pt-1">
                       <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Digite as 4 alternativas e marque a correta:
+                        Digite as 4 alternativas e marque a única correta:
                       </span>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <div className="p-2.5 bg-red-950/40 border border-red-900/60 rounded-xl flex items-center gap-2">
@@ -978,6 +1135,138 @@ export const QuizManager: React.FC = () => {
                     </div>
                   )}
 
+                  {/* 2. MULTI_SELECT (MÚLTIPLA ESCOLHA COM CHECKBOXES) */}
+                  {q.type === 'MULTI_SELECT' && (
+                    <div className="space-y-2 pt-1 animate-fade-in">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-1">
+                          <CheckSquare className="w-3.5 h-3.5" />
+                          <span>Marque TODAS as alternativas corretas (Checkboxes):</span>
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {q.options.filter((o) => o.isCorrect).length} selecionada(s) como correta(s)
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {q.options.map((opt, oIdx) => {
+                          const symbols = ['▲', '◆', '●', '■'];
+                          const colors = [
+                            'bg-red-950/40 border-red-900/60 text-red-500',
+                            'bg-blue-950/40 border-blue-900/60 text-blue-500',
+                            'bg-amber-950/40 border-amber-900/60 text-amber-500',
+                            'bg-emerald-950/40 border-emerald-900/60 text-emerald-500',
+                          ];
+                          const bgIcons = ['bg-red-600', 'bg-blue-600', 'bg-amber-500', 'bg-emerald-600'];
+
+                          return (
+                            <div
+                              key={oIdx}
+                              className={`p-2.5 rounded-xl border flex items-center gap-2 transition-all ${
+                                opt.isCorrect ? 'ring-2 ring-indigo-500/60 border-indigo-500' : ''
+                              } ${colors[oIdx % 4]}`}
+                            >
+                              <span className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] text-white shrink-0 ${bgIcons[oIdx % 4]}`}>
+                                {symbols[oIdx % 4]}
+                              </span>
+                              <input
+                                required
+                                placeholder={`Opção ${oIdx + 1}`}
+                                value={opt.text}
+                                onChange={(e) => handleUpdateOptionText(qIdx, oIdx, e.target.value)}
+                                className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                              />
+                              <label className="flex items-center gap-1 shrink-0 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(opt.isCorrect)}
+                                  onChange={() => handleToggleMultiSelectOption(qIdx, oIdx)}
+                                  className="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
+                                />
+                                <span className="text-[10px] font-bold text-slate-300">Correta</span>
+                              </label>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3. MATCHING (ASSOCIAÇÃO DE COLUNAS / PARES) */}
+                  {q.type === 'MATCHING' && (
+                    <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3 animate-fade-in">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
+                          <ArrowRightLeft className="w-3.5 h-3.5" />
+                          <span>Defina os Pares Correspondentes (Coluna Esquerda ⇄ Coluna Direita):</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddMatchingPair(qIdx)}
+                          className="text-[11px] bg-teal-600/20 hover:bg-teal-600/30 text-teal-300 border border-teal-500/30 px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3 h-3" /> Adicionar Par
+                        </button>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {q.matchingPairs.map((pair, pIdx) => (
+                          <div
+                            key={pair.id || pIdx}
+                            className="grid grid-cols-1 sm:grid-cols-11 gap-2 items-center bg-slate-950 p-2.5 rounded-xl border border-slate-800"
+                          >
+                            <div className="sm:col-span-5">
+                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
+                                Termo / Elemento {pIdx + 1} (Coluna A)
+                              </label>
+                              <input
+                                required
+                                placeholder="Ex: NR-12 ou Tacômetro"
+                                value={pair.left}
+                                onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'left', e.target.value)}
+                                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-bold focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-1 flex justify-center py-1 sm:py-0">
+                              <span className="w-6 h-6 rounded-full bg-teal-500/10 text-teal-400 flex items-center justify-center font-bold text-xs">
+                                ⇄
+                              </span>
+                            </div>
+
+                            <div className="sm:col-span-4">
+                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
+                                Definição / Significado (Coluna B)
+                              </label>
+                              <input
+                                required
+                                placeholder="Ex: Segurança em Máquinas ou Mede RPM"
+                                value={pair.right}
+                                onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'right', e.target.value)}
+                                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-medium focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveMatchingPair(qIdx, pIdx)}
+                                className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer"
+                                title="Remover par"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-[10px] text-slate-400 italic">
+                        * Na tela do aluno, a coluna da direita aparecerá embaralhada para que ele faça a correspondência tátil.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* 4. VERDADEIRO OU FALSO */}
                   {q.type === 'TRUE_FALSE' && (
                     <div className="space-y-2 pt-1">
                       <div className="grid grid-cols-2 gap-3">
@@ -1022,6 +1311,7 @@ export const QuizManager: React.FC = () => {
                     </div>
                   )}
 
+                  {/* 5. RESPOSTA CURTA */}
                   {q.type === 'FAST_ANSWER' && (
                     <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1057,6 +1347,7 @@ export const QuizManager: React.FC = () => {
                     </div>
                   )}
 
+                  {/* 6. SLIDER NUMÉRICO */}
                   {q.type === 'SLIDER' && (
                     <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -1110,6 +1401,7 @@ export const QuizManager: React.FC = () => {
                     </div>
                   )}
 
+                  {/* 7. PUZZLE / ORDENAÇÃO */}
                   {q.type === 'PUZZLE' && (
                     <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1163,7 +1455,7 @@ export const QuizManager: React.FC = () => {
             </div>
           </form>
 
-          {/* ⚡ LISTAGEM DE QUIZZES GAMIFICADOS COM FILTRO POR DISCIPLINA */}
+          {/* LISTAGEM DE QUIZZES GAMIFICADOS COM FILTRO POR DISCIPLINA */}
           <div className="pt-6 border-t border-slate-800/80 space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
               <div>
@@ -1176,7 +1468,7 @@ export const QuizManager: React.FC = () => {
                 </p>
               </div>
 
-              {/* ⚡ FILTRO RÁPIDO DE DISCIPLINA NA LISTAGEM */}
+              {/* FILTRO RÁPIDO DE DISCIPLINA NA LISTAGEM */}
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <Filter className="w-4 h-4 text-purple-400 shrink-0" />
                 <select
@@ -1197,7 +1489,6 @@ export const QuizManager: React.FC = () => {
               </div>
             </div>
 
-            {/* SE NÃO HOUVER NENHUM ITEM PARA A DISCIPLINA FILTRADA */}
             {filteredQuizzes.length === 0 ? (
               <div className="p-8 border border-dashed border-slate-800 rounded-3xl text-center space-y-2.5 bg-slate-950/40">
                 <BookOpen className="w-8 h-8 text-slate-600 mx-auto" />
@@ -1299,67 +1590,14 @@ export const QuizManager: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL DE PUBLICAÇÃO GLOBAL */}
-      {isPublishModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 max-w-md w-full space-y-5 shadow-2xl relative">
-            <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <Globe className="w-5 h-5 text-teal-400" />
-              <span>Publicar no Repositório Global</span>
-            </h3>
-            
-            <p className="text-xs text-slate-400">
-              Compartilhe o quiz <strong className="text-white">{quizToPublish?.title}</strong> com outros instrutores da rede.
-            </p>
-
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-400 mb-1">Área de Conhecimento *</label>
-                <select
-                  value={knowledgeArea}
-                  onChange={(e) => setKnowledgeArea(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none font-bold cursor-pointer"
-                >
-                  <option value="Segurança do Trabalho">Segurança do Trabalho</option>
-                  <option value="Mecânica Pesada">Mecânica Pesada</option>
-                  <option value="Logística">Logística</option>
-                  <option value="Eletromecânica">Eletromecânica</option>
-                  <option value="Automação">Automação</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-400 mb-1">Tags (separadas por vírgula) *</label>
-                <input
-                  type="text"
-                  placeholder="Ex: nr-12, escavadeira, inspecao"
-                  value={tagsInput}
-                  onChange={(e) => setTagsInput(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-teal-500 rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsPublishModalOpen(false)}
-                className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-2.5 rounded-xl text-xs transition-colors cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmPublish}
-                disabled={publishing}
-                className="flex-1 bg-teal-600 hover:bg-teal-500 text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-lg shadow-teal-600/30 cursor-pointer disabled:opacity-50"
-              >
-                {publishing ? 'Salvando...' : quizToPublish?.isPublic ? 'Atualizar / Despublicar' : 'Publicar Agora'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODAL MODERNO DE SUCESSO AO SALVAR ATIVIDADES */}
+      <ActivitySavedModal
+        isOpen={savedModalData.isOpen}
+        onClose={() => setSavedModalData((prev) => ({ ...prev, isOpen: false }))}
+        title={savedModalData.title}
+        type={savedModalData.type}
+        questionsCount={savedModalData.questionsCount}
+      />
 
       <AiImportModal
         isOpen={isAiModalOpen}

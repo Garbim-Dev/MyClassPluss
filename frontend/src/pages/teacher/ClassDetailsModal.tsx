@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
 import * as XLSX from 'xlsx';
 import { ClassAttendanceModal } from './ClassAttendanceModal';
+import { MergeStudentsModal } from './MergeStudentsModal';
 import {
   X,
   Users,
@@ -18,6 +19,7 @@ import {
   MapPin,
   Clock,
   UserCheck,
+  GitMerge,
 } from 'lucide-react';
 
 interface ClassDetailsModalProps {
@@ -34,8 +36,7 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState<string>('');
-  
-  // ⚡ Estado para controlar a abertura do Modal de Chamada (Diário de Frequência)
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState<boolean>(false);
   const [isAttendanceOpen, setIsAttendanceOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -116,7 +117,7 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* ⚡ BOTÃO DE REALIZAR CHAMADA (DIÁRIO DE CLASSE) */}
+            {/* BOTÃO DE REALIZAR CHAMADA (DIÁRIO DE CLASSE) */}
             <button
               type="button"
               onClick={() => setIsAttendanceOpen(true)}
@@ -124,6 +125,18 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
             >
               <UserCheck className="w-4 h-4" />
               <span>Realizar Chamada</span>
+            </button>
+
+            {/* BOTÃO DE UNIFICAR ALUNOS DUPLICADOS */}
+            <button
+              type="button"
+              onClick={() => setIsMergeModalOpen(true)}
+              disabled={loading || (data?.students?.length || 0) < 2}
+              className="bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-40"
+              title="Unificar alunos duplicados com documentos ou cadastros separados"
+            >
+              <GitMerge className="w-4 h-4 text-purple-400" />
+              <span>Unificar Alunos</span>
             </button>
 
             <button
@@ -303,13 +316,27 @@ export const ClassDetailsModal: React.FC<ClassDetailsModalProps> = ({
         )}
       </div>
 
-      {/* ⚡ MODAL DE CHAMADA (DIÁRIO DE FREQUÊNCIA) INTEGRADO */}
+      {/* MODAL DE CHAMADA (DIÁRIO DE FREQUÊNCIA) COM RESTRIÇÃO DE DATAS */}
       <ClassAttendanceModal
         isOpen={isAttendanceOpen}
         onClose={() => setIsAttendanceOpen(false)}
         classId={classId}
         classCode={classCodeStr}
         courseName={courseNameStr}
+        startDate={data?.classInfo?.startDate || data?.startDate}
+        endDate={data?.classInfo?.endDate || data?.endDate}
+      />
+
+      {/* MODAL DE MESCLAGEM DE ALUNOS DUPLICADOS */}
+      <MergeStudentsModal
+        isOpen={isMergeModalOpen}
+        onClose={() => setIsMergeModalOpen(false)}
+        classId={classId}
+        classCode={classCodeStr}
+        students={data?.students || []}
+        onMergeSuccess={() => {
+          fetchClassDetails(classId);
+        }}
       />
     </div>
   );

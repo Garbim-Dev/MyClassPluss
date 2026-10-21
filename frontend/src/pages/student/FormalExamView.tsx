@@ -20,6 +20,9 @@ import {
   HelpCircle,
   BookmarkCheck,
   AlertCircle,
+  CheckSquare,
+  ArrowRightLeft,
+  Check,
 } from 'lucide-react';
 
 interface FormalExamViewProps {
@@ -31,7 +34,7 @@ interface FormalExamViewProps {
   onReturnToLobby?: () => void;
 }
 
-// ⚡ Algoritmo Fisher-Yates para embaralhamento uniforme
+// Algoritmo Fisher-Yates para embaralhamento uniforme
 const shuffleArray = (array: any[]) => {
   const shuffled = [...array];
   for (let i = shuffled.length - 1; i > 0; i--) {
@@ -46,6 +49,50 @@ const shuffleArray = (array: any[]) => {
   return shuffled;
 };
 
+// Normalizador seguro de pares de associação (MATCHING)
+const extractMatchingPairs = (question: any): { id: string; left: string; right: string }[] => {
+  if (!question) return [];
+  let raw = question.matchingPairs;
+
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+
+  if (Array.isArray(raw) && raw.length > 0) {
+    return raw.map((p: any, idx: number) => ({
+      id: String(p.id || idx + 1),
+      left: String(p.left || p.termo || `Item ${idx + 1}`).trim(),
+      right: String(p.right || p.definicao || `Definição ${idx + 1}`).trim(),
+    }));
+  }
+
+  // Fallback: se os pares vieram embutidos dentro de options
+  if (Array.isArray(question.options) && question.options.length > 0) {
+    return question.options.map((opt: any, idx: number) => {
+      if (opt.left && opt.right) {
+        return {
+          id: String(opt.id || idx + 1),
+          left: String(opt.left).trim(),
+          right: String(opt.right).trim(),
+        };
+      }
+      const text = opt.text || '';
+      const parts = text.includes('⇄') ? text.split('⇄') : text.split(':');
+      return {
+        id: String(opt.id || idx + 1),
+        left: parts[0]?.trim() || `Item ${idx + 1}`,
+        right: parts[1]?.trim() || `Definição ${idx + 1}`,
+      };
+    });
+  }
+
+  return [];
+};
+
 export const FormalExamView: React.FC<FormalExamViewProps> = ({
   quizData,
   studentUser,
@@ -56,7 +103,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
 }) => {
   const navigate = useNavigate();
 
-  // ⚡ 1. Garante lista de questões disponível
+  // 1. Garante lista de questões disponível
   const rawQuestions: any[] = React.useMemo(() => {
     if (!quizData) return [];
     if (Array.isArray(quizData.questions) && quizData.questions.length > 0) {
@@ -65,32 +112,32 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     return [];
   }, [quizData]);
 
-  // ⚡ 2. DECLARAÇÃO DE TODOS OS ESTADOS PRIMEIRO (Evita TDZ)
+  // 2. Estados da Avaliação
   const [currentIdx, setCurrentIdx] = useState<number>(0);
   const [answers, setAnswers] = useState<{ [questionId: string]: any }>({});
   const [timeLeft, setTimeLeft] = useState((durationMinutes || 45) * 60);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [feedbackResult, setFeedbackResult] = useState<any | null>(null); // <-- Declarado aqui no topo!
+  const [feedbackResult, setFeedbackResult] = useState<any | null>(null);
 
   const [showAlreadyDoneModal, setShowAlreadyDoneModal] = useState(false);
-
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [blankQuestionIndexes, setBlankQuestionIndexes] = useState<number[]>([]);
 
   const [puzzleStates, setPuzzleStates] = useState<{ [questionId: string]: any[] }>({});
+  const [matchingRightStates, setMatchingRightStates] = useState<{ [questionId: string]: any[] }>({});
+  const [selectedMatchingLeftId, setSelectedMatchingLeftId] = useState<string | null>(null);
   const [orderedQuestions, setOrderedQuestions] = useState<any[]>(() => rawQuestions);
 
-  // ⚡ 3. Chave de bloqueio e persistência
+  // 3. Chave de bloqueio e persistência
   const completedStorageKey = `@MyClassPluss:exam_completed_${quizData?.id}_${studentUser?.id}`;
   const examStorageKey = `@MyClassPluss:student_exam_${quizData?.id}_${studentUser?.id}`;
 
-  // ⚡ Trava visual e elegante de avaliação já finalizada
+  // Trava de avaliação já realizada
   useEffect(() => {
     try {
       const isCompleted = localStorage.getItem(completedStorageKey) === 'true';
       if (isCompleted && !feedbackResult) {
         setShowAlreadyDoneModal(true);
-        // Retorna automaticamente após 4 segundos se o aluno não clicar
         const timer = setTimeout(() => {
           if (onReturnToLobby) onReturnToLobby();
           else navigate('/student/portal', { replace: true });
@@ -100,7 +147,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     } catch (e) {}
   }, [completedStorageKey, onReturnToLobby, navigate, feedbackResult]);
 
-  // ⚡ 5. AutoSave Universal
+  // 4. AutoSave Universal
   const { clearDraft } = useFormAutoSave(
     examStorageKey,
     { answers, currentIdx, timeLeft },
@@ -152,7 +199,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     };
   }, [feedbackResult, navigate, onReturnToLobby]);
 
-  // ⚡ Inicialização com Embaralhamento Individual e Persistente
+  // 5. Inicialização com Embaralhamento Individual e Persistente
   useEffect(() => {
     if (!rawQuestions || rawQuestions.length === 0) return;
 
@@ -170,7 +217,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
 
     if (finalQuestions.length === 0 || finalQuestions.length !== rawQuestions.length) {
       const clonedQuestions = rawQuestions.map((q: any) => {
-        if (q.type === 'MULTIPLE_CHOICE' && q.options && q.options.length > 1) {
+        if ((q.type === 'MULTIPLE_CHOICE' || q.type === 'MULTI_SELECT') && q.options && q.options.length > 1) {
           return {
             ...q,
             options: shuffleArray(q.options),
@@ -187,8 +234,9 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
 
     setOrderedQuestions(finalQuestions);
 
-    // Inicialização dos Puzzles
+    // Inicialização dos Puzzles e Matching
     const initialPuzzles: { [qId: string]: any[] } = {};
+    const initialMatchingRight: { [qId: string]: any[] } = {};
 
     finalQuestions.forEach((q: any) => {
       if (q.type === 'PUZZLE' && q.options && q.options.length > 0) {
@@ -208,9 +256,21 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
           initialPuzzles[q.id] = shuffleArray(mapped);
         }
       }
+
+      if (q.type === 'MATCHING') {
+        const pairs = extractMatchingPairs(q);
+        if (pairs.length > 0) {
+          const rights = pairs.map((p) => ({
+            id: p.id,
+            text: p.right,
+          }));
+          initialMatchingRight[q.id] = shuffleArray(rights);
+        }
+      }
     });
 
     setPuzzleStates(initialPuzzles);
+    setMatchingRightStates(initialMatchingRight);
   }, [rawQuestions, quizData?.id, studentUser?.id]);
 
   const handleSelectAnswer = (questionId: string, value: any) => {
@@ -218,6 +278,45 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
       ...prev,
       [questionId]: value,
     }));
+  };
+
+  // Suporte a MULTI_SELECT (alternar checkboxes com identificação garantida)
+  const handleToggleMultiSelect = (questionId: string, optionIdentifier: string) => {
+    const currentList: string[] = Array.isArray(answers[questionId]) ? [...answers[questionId]] : [];
+    const exists = currentList.includes(optionIdentifier);
+    const updated = exists
+      ? currentList.filter((item) => item !== optionIdentifier)
+      : [...currentList, optionIdentifier];
+    handleSelectAnswer(questionId, updated);
+  };
+
+  // Suporte a MATCHING (conectar e desconectar pares de forma resiliente)
+  const handleSelectMatchingLeft = (leftId: string) => {
+    setSelectedMatchingLeftId((prev) => (prev === leftId ? null : leftId));
+  };
+
+  const handleSelectMatchingRight = (questionId: string, rightId: string) => {
+    if (!selectedMatchingLeftId) return;
+
+    const currentMatches: { [lId: string]: string } =
+      answers[questionId] && typeof answers[questionId] === 'object' && !Array.isArray(answers[questionId])
+        ? { ...answers[questionId] }
+        : {};
+
+    // Remove atribuição anterior do mesmo item da direita se houver
+    Object.keys(currentMatches).forEach((k) => {
+      if (currentMatches[k] === rightId) delete currentMatches[k];
+    });
+
+    currentMatches[selectedMatchingLeftId] = rightId;
+    handleSelectAnswer(questionId, currentMatches);
+    setSelectedMatchingLeftId(null);
+  };
+
+  const handleRemoveMatchingPair = (questionId: string, leftId: string) => {
+    const currentMatches = { ...(answers[questionId] || {}) };
+    delete currentMatches[leftId];
+    handleSelectAnswer(questionId, currentMatches);
   };
 
   const handleMovePuzzleItem = (questionId: string, index: number, direction: 'up' | 'down') => {
@@ -247,7 +346,6 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     return () => clearInterval(timer);
   }, [timeLeft, feedbackResult]);
 
-  // Lista de questões resolvida
   const currentQuestionList = orderedQuestions.length > 0 ? orderedQuestions : rawQuestions;
   const totalQuestionsCount = currentQuestionList.length;
 
@@ -256,6 +354,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     const val = answers[qItem.id];
     if (val === undefined || val === null || val === '') return false;
     if (qItem.type === 'FAST_ANSWER' && String(val).trim() === '') return false;
+    if (qItem.type === 'MULTI_SELECT' && (!Array.isArray(val) || val.length === 0)) return false;
+    if (qItem.type === 'MATCHING' && (typeof val !== 'object' || Object.keys(val).length === 0)) return false;
     return true;
   };
 
@@ -308,7 +408,6 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
       const res = await api.post('/academic/evaluations/submit-exam', payload);
       setFeedbackResult(res.data);
 
-      // ⚡ Grava trava permanente para não permitir 2ª tentativa
       try {
         localStorage.setItem(completedStorageKey, 'true');
       } catch (e) {}
@@ -469,6 +568,19 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
   const currentVal = q ? answers[q.id] : null;
   const isCurrentAnswered = q ? isQuestionAnswered(q) : false;
 
+  // Resolução tolerante e estruturada dos pares para questão do tipo MATCHING
+  const matchingPairsList = q && q.type === 'MATCHING' ? extractMatchingPairs(q) : [];
+  
+  // Lista de itens da Coluna B (se não estiver gerado ainda, gera na hora com base nos pares)
+  const matchingRightItems = q && q.type === 'MATCHING'
+    ? (matchingRightStates[q.id] && matchingRightStates[q.id].length > 0
+        ? matchingRightStates[q.id]
+        : matchingPairsList.map((p) => ({ id: p.id, text: p.right })))
+    : [];
+
+  const currentMatchingAnswers: { [lId: string]: string } =
+    currentVal && typeof currentVal === 'object' && !Array.isArray(currentVal) ? currentVal : {};
+
   return (
     <div className="min-h-screen bg-[#070b19] text-slate-100 font-sans p-3 sm:p-6 select-none flex flex-col justify-between">
       <div className="max-w-4xl mx-auto w-full space-y-4 sm:space-y-6">
@@ -501,7 +613,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
           </div>
         </header>
 
-        {/* ⚡ RÉGUA DE NAVEGAÇÃO LIVRE DAS QUESTÕES */}
+        {/* RÉGUA DE NAVEGAÇÃO LIVRE DAS QUESTÕES */}
         <div className="bg-slate-900/90 border border-slate-800 p-3.5 rounded-3xl shadow-xl space-y-2">
           <div className="flex items-center justify-between text-[11px] font-bold text-slate-400 px-1">
             <span className="flex items-center gap-1.5 uppercase tracking-wider">
@@ -582,19 +694,20 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
             )}
 
-            {/* MÚLTIPLA ESCOLHA & VERDADEIRO / FALSO */}
+            {/* 1. MÚLTIPLA ESCOLHA TRADICIONAL & VERDADEIRO/FALSO */}
             {(q.type === 'MULTIPLE_CHOICE' || q.type === 'TRUE_FALSE') && (
               <div className="grid grid-cols-1 gap-2.5">
                 {q.options?.map((opt: any, optIdx: number) => {
+                  const optIdentifier = String(opt.id || opt.text || optIdx);
                   const isSelected =
                     currentVal === opt.id ||
                     currentVal === optIdx ||
-                    (typeof currentVal === 'string' && currentVal.toLowerCase() === opt.text?.toLowerCase());
+                    String(currentVal).toLowerCase() === String(opt.text).toLowerCase();
 
                   return (
                     <div
                       key={opt.id || optIdx}
-                      onClick={() => handleSelectAnswer(q.id, opt.id || opt.text)}
+                      onClick={() => handleSelectAnswer(q.id, optIdentifier)}
                       className={`p-3.5 sm:p-4 rounded-2xl border flex items-center gap-3 cursor-pointer transition-all ${
                         isSelected
                           ? 'bg-emerald-600/30 border-emerald-500 text-white ring-1 ring-emerald-500 shadow-md shadow-emerald-950/40'
@@ -621,7 +734,169 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
             )}
 
-            {/* PUZZLE / ORDENAÇÃO */}
+            {/* 2. MULTI_SELECT (Múltiplas Respostas com Checkbox) */}
+            {q.type === 'MULTI_SELECT' && (
+              <div className="space-y-3">
+                <span className="text-xs font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <CheckSquare className="w-4 h-4" />
+                  <span>Selecione todas as afirmações corretas:</span>
+                </span>
+
+                <div className="grid grid-cols-1 gap-2.5">
+                  {(q.options || []).map((opt: any, optIdx: number) => {
+                    const optIdentifier = String(opt.id || opt.text || optIdx);
+                    const selectedList: string[] = Array.isArray(currentVal) ? currentVal : [];
+                    const isSelected =
+                      selectedList.includes(optIdentifier) ||
+                      selectedList.some((item) => String(item).toLowerCase() === String(opt.text).toLowerCase());
+
+                    return (
+                      <div
+                        key={opt.id || optIdx}
+                        onClick={() => handleToggleMultiSelect(q.id, optIdentifier)}
+                        className={`p-3.5 sm:p-4 rounded-2xl border flex items-center justify-between cursor-pointer transition-all ${
+                          isSelected
+                            ? 'bg-indigo-950/50 border-indigo-500 text-white ring-1 ring-indigo-500 shadow-md shadow-indigo-950/40'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={`w-7 h-7 rounded-xl font-black text-xs flex items-center justify-center border shrink-0 ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white border-indigo-400'
+                                : 'bg-slate-900 border-slate-700 text-slate-400'
+                            }`}
+                          >
+                            {String.fromCharCode(65 + optIdx)}
+                          </span>
+                          <span className="text-xs sm:text-sm font-bold uppercase tracking-wide">
+                            {opt.text}
+                          </span>
+                        </div>
+
+                        <div
+                          className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                            isSelected
+                              ? 'bg-indigo-600 border-indigo-400 text-white'
+                              : 'border-slate-600 bg-slate-900'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 3. MATCHING (Associação entre Coluna A e Coluna B) */}
+            {q.type === 'MATCHING' && (() => {
+              // Desserialização segura dos pares da questão
+              let pairs: any[] = [];
+              if (typeof q.matchingPairs === 'string') {
+                try { pairs = JSON.parse(q.matchingPairs); } catch { pairs = []; }
+              } else if (Array.isArray(q.matchingPairs)) {
+                pairs = q.matchingPairs;
+              } else if (Array.isArray(q.options) && q.options.length > 0) {
+                pairs = q.options.map((opt: any, idx: number) => {
+                  const parts = (opt.text || '').split(opt.text?.includes('⇄') ? '⇄' : ':');
+                  return {
+                    id: String(opt.id || idx + 1),
+                    left: parts[0]?.trim() || `Item ${idx + 1}`,
+                    right: parts[1]?.trim() || `Definição ${idx + 1}`,
+                  };
+                });
+              }
+
+              // Lista da Coluna B
+              const rightList = matchingRightStates[q.id]?.length > 0 
+                ? matchingRightStates[q.id] 
+                : pairs.map((p, idx) => ({ id: String(p.id || idx + 1), text: p.right }));
+
+              return (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
+                      <ArrowRightLeft className="w-4 h-4" />
+                      <span>Toque no item da Coluna A e depois no par da Coluna B:</span>
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {Object.keys(currentMatchingAnswers).length}/{pairs.length} conectados
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {/* Coluna A */}
+                    <div className="space-y-2.5">
+                      <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna A</span>
+                      {pairs.map((pair: any, pIdx: number) => {
+                        const leftId = String(pair.id || pIdx + 1);
+                        const isPaired = Boolean(currentMatchingAnswers[leftId]);
+                        const isSelected = selectedMatchingLeftId === leftId;
+
+                        return (
+                          <div
+                            key={leftId}
+                            onClick={() => {
+                              if (isPaired) {
+                                handleRemoveMatchingPair(q.id, leftId);
+                              } else {
+                                handleSelectMatchingLeft(leftId);
+                              }
+                            }}
+                            className={`p-3.5 rounded-2xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-between ${
+                              isSelected
+                                ? 'bg-teal-500/30 border-teal-400 ring-2 ring-teal-400/50 text-white'
+                                : isPaired
+                                ? 'bg-teal-950/50 border-teal-600 text-teal-200'
+                                : 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-700'
+                            }`}
+                          >
+                            <span className="truncate pr-1 uppercase">{pair.left}</span>
+                            {isPaired ? (
+                              <span className="w-5 h-5 rounded-full bg-teal-500 text-slate-950 font-black text-[10px] flex items-center justify-center shrink-0">
+                                ✓
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 font-mono">#{pIdx + 1}</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Coluna B */}
+                    <div className="space-y-2.5">
+                      <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna B</span>
+                      {rightList.map((rItem: any) => {
+                        const isPaired = Object.values(currentMatchingAnswers).includes(rItem.id);
+
+                        return (
+                          <div
+                            key={rItem.id}
+                            onClick={() => handleSelectMatchingRight(q.id, rItem.id)}
+                            className={`p-3.5 rounded-2xl border text-xs font-medium transition-all cursor-pointer flex items-center justify-between ${
+                              isPaired
+                                ? 'bg-teal-950/40 border-teal-600 text-teal-200 ring-1 ring-teal-500/30'
+                                : selectedMatchingLeftId
+                                ? 'bg-slate-900 border-teal-500/50 hover:bg-teal-950/30 text-white animate-pulse'
+                                : 'bg-slate-950 border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            <span className="truncate pr-1">{rItem.text}</span>
+                            {isPaired && <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 4. PUZZLE / ORDENAÇÃO */}
             {q.type === 'PUZZLE' && (
               <div className="space-y-3 bg-slate-950/80 p-4 rounded-2xl border border-slate-800">
                 <span className="text-xs font-black text-purple-400 uppercase tracking-widest flex items-center gap-1.5 mb-2">
@@ -668,7 +943,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
             )}
 
-            {/* RESPOSTA RÁPIDA / TEXTO */}
+            {/* 5. RESPOSTA RÁPIDA / TEXTO */}
             {q.type === 'FAST_ANSWER' && (
               <div className="space-y-2">
                 <input
@@ -684,7 +959,7 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
             )}
 
-            {/* SLIDER / ESTIMATIVA */}
+            {/* 6. SLIDER / ESTIMATIVA */}
             {q.type === 'SLIDER' && (() => {
               const conf = typeof q.sliderConfig === 'string' ? JSON.parse(q.sliderConfig || '{}') : q.sliderConfig || {};
               const min = conf.min ?? 0;
@@ -719,9 +994,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
           </div>
         )}
 
-        {/* ⚡ CONTROLES DE NAVEGAÇÃO REORGANIZADOS E TOTALMENTE FUNCIONAIS */}
+        {/* CONTROLES DE NAVEGAÇÃO REORGANIZADOS E TOTALMENTE FUNCIONAIS */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-          {/* Botão Anterior */}
           <button
             type="button"
             disabled={currentIdx === 0}
@@ -732,7 +1006,6 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
             <span>Anterior</span>
           </button>
 
-          {/* Botão Pular Questão */}
           <button
             type="button"
             onClick={() => {
@@ -747,7 +1020,6 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
             <span>Pular Questão</span>
           </button>
 
-          {/* Botão Próxima */}
           <button
             type="button"
             disabled={isLastQuestion}
@@ -758,7 +1030,6 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
             <ChevronRight className="w-4 h-4" />
           </button>
 
-          {/* Botão Entregar Prova */}
           <button
             type="button"
             disabled={isSubmitting}
@@ -824,8 +1095,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
 
               <button
                 type="button"
-                disabled={isSubmitting}
                 onClick={executeSubmission}
+                disabled={isSubmitting}
                 className="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-black py-3 rounded-xl text-xs transition-all shadow-lg shadow-amber-600/30 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 uppercase tracking-wider"
               >
                 <Send className="w-4 h-4" />
@@ -835,7 +1106,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
           </div>
         </div>
       )}
-      {/* ⚡ MODAL ELEGANTE: AVALIAÇÃO JÁ ENTREGUE */}
+
+      {/* MODAL: AVALIAÇÃO JÁ ENTREGUE */}
       {showAlreadyDoneModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in font-sans">
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 max-w-sm w-full text-center space-y-5 shadow-2xl">

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../services/api';
 import { AiImportModal } from './AiImportModal';
 import { useFormAutoSave } from '../../hooks/useFormAutoSave';
+import { ActivitySavedModal } from '../../components/modals/ActivitySavedModal';
 import {
   Wrench,
   PlusCircle,
@@ -57,7 +58,7 @@ export const PratManager: React.FC = () => {
   const [practices, setPractices] = useState<any[]>([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
 
-  // ⚡ Filtro exclusivo da listagem de procedimentos práticos por disciplina
+  // Filtro exclusivo da listagem de procedimentos práticos por disciplina
   const [filterSubjectId, setFilterSubjectId] = useState<string>('ALL');
 
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
@@ -69,6 +70,22 @@ export const PratManager: React.FC = () => {
   const [environment, setEnvironment] = useState<'OFICINA' | 'CAMPO' | 'SIMULADOR' | 'SALA_AULA'>('OFICINA');
   const [isTeamMode, setIsTeamMode] = useState(false);
   const [durationMinutes, setDurationMinutes] = useState<number>(60);
+
+  // Estado do Modal de Conclusão / Atividade Prática Salva com Sucesso
+  const [savedModalData, setSavedModalData] = useState<{
+    isOpen: boolean;
+    title: string;
+    type: string;
+    questionsCount: number;
+    durationMinutes: number;
+    quizId?: string;
+  }>({
+    isOpen: false,
+    title: '',
+    type: 'ATIVIDADE',
+    questionsCount: 0,
+    durationMinutes: 60,
+  });
 
   const createInitialStep = (id: string, stepNumber = 1): PracticalStepDraft => ({
     id,
@@ -90,7 +107,7 @@ export const PratManager: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  // ⚡ Auto-Save Universal adaptado para os estados de Prática Operacional
+  // Auto-Save Universal adaptado para Prática Operacional
   const { clearDraft } = useFormAutoSave(
     '@MyClassPluss:draft_practice',
     { title, description, selectedSubjectId, durationMinutes, isTeamMode, steps },
@@ -144,7 +161,7 @@ export const PratManager: React.FC = () => {
     fetchData();
   }, []);
 
-  // ⚡ FILTRAGEM PRECISA DOS ROTEIROS PELA DISCIPLINA SELECIONADA
+  // Filtragem precisa dos roteiros pela disciplina selecionada
   const filteredPractices = useMemo(() => {
     if (filterSubjectId === 'ALL') {
       return practices;
@@ -426,13 +443,24 @@ export const PratManager: React.FC = () => {
         }),
       };
 
+      let savedId = editingPratId;
+
       if (editingPratId) {
         await api.put(`/quizzes/${editingPratId}`, payload);
-        alert('Roteiro prático atualizado com sucesso!');
       } else {
-        await api.post('/quizzes', payload);
-        alert('Roteiro prático cadastrado com sucesso!');
+        const res = await api.post('/quizzes', payload);
+        savedId = res.data?.id;
       }
+
+      // ⚡ Abre o Modal Moderno de Atividade Salva com Sucesso
+      setSavedModalData({
+        isOpen: true,
+        title: title.trim(),
+        type: 'ATIVIDADE',
+        questionsCount: steps.length,
+        durationMinutes: Number(durationMinutes) || 60,
+        quizId: savedId || undefined,
+      });
 
       clearDraft();
       handleCancelEdit();
@@ -854,7 +882,7 @@ export const PratManager: React.FC = () => {
         </form>
       </div>
 
-      {/* ⚡ LISTAGEM DE PROCEDIMENTOS PRÁTICOS CADASTRADOS COM FILTRO POR DISCIPLINA */}
+      {/* LISTAGEM DE PROCEDIMENTOS PRÁTICOS CADASTRADOS COM FILTRO */}
       <div className="bg-slate-900/60 border border-slate-800/90 p-6 rounded-3xl space-y-4 shadow-xl backdrop-blur-md">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
           <div>
@@ -867,7 +895,7 @@ export const PratManager: React.FC = () => {
             </p>
           </div>
 
-          {/* ⚡ SELETOR DE DISCIPLINA PARA FILTRAR OS PROCEDIMENTOS PRÁTICOS */}
+          {/* SELETOR DE DISCIPLINA PARA FILTRAR OS PROCEDIMENTOS PRÁTICOS */}
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <Filter className="w-4 h-4 text-amber-400 shrink-0" />
             <select
@@ -890,7 +918,6 @@ export const PratManager: React.FC = () => {
           </div>
         </div>
 
-        {/* EMPTY STATE ESPECÍFICO QUANDO NÃO HÁ ITENS PARA A DISCIPLINA */}
         {filteredPractices.length === 0 ? (
           <div className="p-8 border border-dashed border-slate-800 rounded-3xl text-center space-y-2.5 bg-slate-950/40">
             <BookOpen className="w-8 h-8 text-slate-600 mx-auto" />
@@ -962,6 +989,16 @@ export const PratManager: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* MODAL MODERNO DE SUCESSO AO SALVAR ATIVIDADES */}
+      <ActivitySavedModal
+        isOpen={savedModalData.isOpen}
+        onClose={() => setSavedModalData((prev) => ({ ...prev, isOpen: false }))}
+        title={savedModalData.title}
+        type={savedModalData.type}
+        questionsCount={savedModalData.questionsCount}
+        totalTimeMinutes={savedModalData.durationMinutes}
+      />
 
       <AiImportModal
         isOpen={isAiModalOpen}

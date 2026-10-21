@@ -15,19 +15,19 @@ interface AiImportModalProps {
 const DEFAULT_PROMPT_TEMPLATE = `Atue como um especialista pedagógico em treinamento técnico e elabore um questionário em formato JSON estritamente compatível com o sistema MyClassPluss.
 
 Tema desejado: [DIGITE AQUI O SEU TEMA, EX: PROCEDIMENTOS DE OPERAÇÃO SEGURA E MANUTENÇÃO PREVENTIVA]
-Quantidade de questões: 5
+Quantidade de questões: 7
 
-Gere estritamente um único objeto JSON (sem textos explicativos fora do bloco JSON) seguindo este modelo exato:
+Gere estritamente um único objeto JSON (sem textos explicativos ou comentários fora do bloco JSON) seguindo este modelo exato com suporte às modalidades do sistema:
 
 {
   "title": "Simulado Técnico de Operação e Segurança",
-  "description": "Atividade gamificada em sala de aula",
+  "description": "Atividade interativa e formativa em sala de aula",
   "type": "QUIZ_INTERATIVO",
   "questions": [
     {
       "title": "Qual a primeira ação obrigatória antes de dar a partida no equipamento?",
       "type": "MULTIPLE_CHOICE",
-      "timeLimitSeconds": 30,
+      "timeLimitSeconds": 60,
       "options": [
         { "text": "Realizar a inspeção visual 360 graus ao redor (Walkaround)", "isCorrect": true },
         { "text": "Acelerar o motor em rotação máxima imediatamente", "isCorrect": false },
@@ -36,18 +36,40 @@ Gere estritamente um único objeto JSON (sem textos explicativos fora do bloco J
       ]
     },
     {
-      "title": "O uso de cinto de segurança de três pontos é obrigatório durante 100% da operação.",
+      "title": "Quais destes itens são itens obrigatórios de inspeção diária de pré-uso? (Assinale todas as corretas)",
+      "type": "MULTI_SELECT",
+      "timeLimitSeconds": 60,
+      "options": [
+        { "text": "Nível de óleo do motor e fluido hidráulico", "isCorrect": true },
+        { "text": "Pressão e estado de conservação dos pneus ou esteiras", "isCorrect": true },
+        { "text": "Substituição antecipada de mangueiras sem vazamento", "isCorrect": false },
+        { "text": "Teste de funcionamento dos freios de serviço e estacionamento", "isCorrect": true }
+      ]
+    },
+    {
+      "title": "Associe cada Norma Regulamentadora ao seu respectivo campo de aplicação:",
+      "type": "MATCHING",
+      "timeLimitSeconds": 75,
+      "matchingPairs": [
+        { "id": "1", "left": "NR-11", "right": "Transporte, Movimentação e Armazenamento de Materiais" },
+        { "id": "2", "left": "NR-12", "right": "Segurança no Trabalho em Máquinas e Equipamentos" },
+        { "id": "3", "left": "NR-22", "right": "Segurança e Saúde Ocupacional na Mineração" },
+        { "id": "4", "left": "NR-35", "right": "Trabalho em Altura" }
+      ]
+    },
+    {
+      "title": "O uso de cinto de segurança de três pontos é obrigatório durante 100% da operação do equipamento.",
       "type": "TRUE_FALSE",
-      "timeLimitSeconds": 20,
+      "timeLimitSeconds": 50,
       "options": [
         { "text": "Falso", "isCorrect": false },
         { "text": "Verdadeiro", "isCorrect": true }
       ]
     },
     {
-      "title": "Qual o termo técnico para a verificação visual completa ao redor da máquina?",
+      "title": "Qual o termo técnico internacional para a inspeção visual completa realizada ao redor da máquina?",
       "type": "FAST_ANSWER",
-      "timeLimitSeconds": 30,
+      "timeLimitSeconds": 60,
       "options": [
         { "text": "Walkaround", "isCorrect": true },
         { "text": "Inspeção visual", "isCorrect": true },
@@ -55,26 +77,26 @@ Gere estritamente um único objeto JSON (sem textos explicativos fora do bloco J
       ]
     },
     {
-      "title": "Qual a pressão recomendada de trabalho no circuito hidráulico principal?",
+      "title": "Qual a pressão recomendada de trabalho em operação no circuito hidráulico principal?",
       "type": "SLIDER",
-      "timeLimitSeconds": 30,
+      "timeLimitSeconds": 60,
       "sliderConfig": {
         "min": 0,
         "max": 250,
         "target": 180,
-        "tolerance": 0,
+        "tolerance": 5,
         "unit": "bar"
       }
     },
     {
-      "title": "Ordene a sequência cronológica correta para partida e início de manobra:",
+      "title": "Ordene a sequência cronológica correta para partida e início seguro de manobra:",
       "type": "PUZZLE",
-      "timeLimitSeconds": 45,
+      "timeLimitSeconds": 75,
       "options": [
-        { "text": "Inspeção visual externa e checagem dos níveis de fluidos", "correctOrder": 0 },
-        { "text": "Ajustar assento, retrovisores e afivelar o cinto de segurança", "correctOrder": 1 },
-        { "text": "Ligar o motor, verificar painel de instrumentos e ausência de falhas", "correctOrder": 2 },
-        { "text": "Emitir um sinal sonoro de buzina e liberar freio de estacionamento", "correctOrder": 3 }
+        { "text": "Inspeção visual externa e checagem de níveis de fluidos", "correctOrder": 0 },
+        { "text": "Ajustar assento, espelhos e afivelar o cinto de segurança", "correctOrder": 1 },
+        { "text": "Ligar o motor, monitorar o painel e aguardar pressão de ar/óleo", "correctOrder": 2 },
+        { "text": "Emitir um toque de buzina e liberar o freio de estacionamento", "correctOrder": 3 }
       ]
     }
   ]
@@ -89,10 +111,10 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [showPromptPreview, setShowPromptPreview] = useState(true);
   const [error, setError] = useState('');
-  const [successState, setSuccessState] = useState(false); // 👈 Estado para controlar a tela de sucesso
+  const [successState, setSuccessState] = useState(false);
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // SINCRONIZAÇÃO COM A SETA DE VOLTAR DO NAVEGADOR
+  // Sincronização com a navegação do browser
   useEffect(() => {
     if (isOpen) {
       window.history.pushState({ modalOpen: true }, '');
@@ -110,7 +132,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   }, [isOpen, onClose]);
 
   const handleSafeClose = () => {
-    setSuccessState(false); // Reseta o estado ao fechar
+    setSuccessState(false);
     if (window.history.state?.modalOpen) {
       window.history.back();
     } else {
@@ -127,9 +149,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
         setCopied(true);
         setTimeout(() => setCopied(false), 2500);
         return;
-      } catch (err) {
-        // segue para fallback
-      }
+      } catch (err) {}
     }
 
     if (promptTextareaRef.current) {
@@ -176,7 +196,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
   const handleProcessImport = () => {
     setError('');
     if (!jsonText.trim()) {
-      setError('Cole a resposta JSON gerada pelo Gemini antes de clicar em importar.');
+      setError('Cole a resposta JSON gerada pela IA antes de clicar em importar.');
       return;
     }
 
@@ -199,9 +219,20 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
         return;
       }
 
+      // ⚡ Ajusta automaticamente o tempo para +30 segundos caso a IA retorne tempos curtos
+      parsed.questions = parsed.questions.map((q: any) => {
+        const originalTime = Number(q.timeLimitSeconds) || 30;
+        // Garante no mínimo 60s ou acrescenta +30s se for menor que 60s
+        const adjustedTime = originalTime <= 45 ? originalTime + 30 : originalTime;
+        return {
+          ...q,
+          timeLimitSeconds: Math.max(adjustedTime, 50),
+        };
+      });
+
       onImportData(parsed);
       setJsonText('');
-      setSuccessState(true); // 👈 Exibe a tela de sucesso em vez de fechar direto
+      setSuccessState(true);
     } catch (e: any) {
       setError('JSON inválido. Certifique-se de que copiou todo o bloco que começa com { e termina com }.');
     }
@@ -218,7 +249,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
             </div>
             <div>
               <h2 className="text-xl font-bold text-white">Criar Questionário com Inteligência Artificial</h2>
-              <p className="text-xs text-slate-400">Gere questionários completos no Gemini e preencha em 1 clique</p>
+              <p className="text-xs text-slate-400">Gere questionários completos no Gemini com todas as 7 modalidades</p>
             </div>
           </div>
 
@@ -230,16 +261,16 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
           </button>
         </div>
 
-        {/* Conteúdo condicional (Formulário vs Tela de Sucesso) */}
+        {/* Conteúdo condicional */}
         {successState ? (
           <div className="p-12 text-center space-y-6 my-auto animate-fade-in">
             <div className="w-16 h-16 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 rounded-full flex items-center justify-center mx-auto text-3xl font-black shadow-lg shadow-emerald-500/10">
               ✓
             </div>
             <div className="space-y-2">
-              <h3 className="text-xl font-black text-white">Questões Transferidas com sucesso</h3>
+              <h3 className="text-xl font-black text-white">Questões Transferidas com Sucesso</h3>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Todas as questões e configurações geradas pela Inteligência Artificial foram aplicadas ao seu formulário com sucesso.
+                Todas as questões e modalidades (incluindo Múltipla Seleção e Associação de Colunas com tempos confortáveis) foram aplicadas ao seu formulário.
               </p>
             </div>
             <button
@@ -258,7 +289,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
                     <span className="w-5 h-5 rounded-full bg-blue-600/20 text-blue-300 flex items-center justify-center text-[10px]">1</span>
-                    <span>Copie o Modelo de Prompt para o Gemini:</span>
+                    <span>Copie o Modelo de Prompt com as 7 Modalidades:</span>
                   </span>
 
                   <div className="flex items-center gap-2">
@@ -317,7 +348,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
                   </span>
 
                   <span className="text-[11px] text-slate-500 flex items-center gap-1">
-                    <FileCode className="w-3.5 h-3.5"/> Suporta as 5 modalidades
+                    <FileCode className="w-3.5 h-3.5"/> Suporta as 7 modalidades pedagógicas
                   </span>
                 </div>
 
@@ -341,7 +372,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
             {/* Footer */}
             <div className="p-4 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3">
               <span className="text-xs text-slate-500 italic">
-                Você poderá revisar qualquer pergunta antes de salvar.
+                Você poderá revisar qualquer pergunta e tempo antes de salvar.
               </span>
 
               <div className="flex gap-2">

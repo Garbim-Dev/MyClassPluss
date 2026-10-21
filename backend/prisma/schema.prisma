@@ -30,7 +30,9 @@ enum ActivityType {
 }
 
 enum QuestionType {
-  MULTIPLE_CHOICE // 4 opções coloridas padrão
+  MULTIPLE_CHOICE // 4 opções coloridas padrão (1 correta)
+  MULTI_SELECT    // Múltipla Escolha com várias respostas corretas (Checkboxes)
+  MATCHING        // Associação de Colunas / Correspondência de Pares
   TRUE_FALSE      // Verdadeiro ou Falso (2 botões)
   FAST_ANSWER     // Resposta Rápida (Digitação)
   SLIDER          // Controle Deslizante Numérico
@@ -225,7 +227,7 @@ model Quiz {
   knowledgeArea   String?          // Ex: "Segurança do Trabalho", "Mecânica Pesada"
   tags            String[]         // Ex: ["nr-12", "inspecao", "diesel"]
 
-  // Disciplina e Instrutor agora são opcionais para não travar a criação livre
+  // Disciplina e Instrutor opcionais
   subjectId       String?
   subject         Subject?         @relation(fields: [subjectId], references: [id], onDelete: SetNull)
 
@@ -250,13 +252,14 @@ model Question {
   type             QuestionType     @default(MULTIPLE_CHOICE)
   title            String
   imageUrl         String?
-  timeLimitSeconds Int              @default(30)
+  timeLimitSeconds Int              @default(60) // Atualizado para 60 segundos padrão
   points           Int              @default(1000)
   weight           Float            @default(1.0)
   justification    String?
   order            Int              @default(1)
 
-  sliderConfig     Json?
+  sliderConfig     Json?            // Mantido com a flexibilidade nativa de Json no PostgreSQL
+  matchingPairs    Json?            // Pares da modalidade MATCHING salvos como estrutura Json
 
   options          QuestionOption[]
   answers          StudentAnswer[]
@@ -295,6 +298,7 @@ model PersonalQuestion {
   isFavorite    Boolean  @default(false)
   options       Json?
   sliderConfig  Json?
+  matchingPairs Json?    // Suporte aos pares de associação no Banco Pessoal
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -305,14 +309,13 @@ model PersonalQuestion {
   @@map("personal_questions")
 }
 
-// Sessão Ativa por PIN (independente de turma prévia)
+// Sessão Ativa por PIN
 model QuizSession {
   id        String          @id @default(uuid())
   pinCode   String          @unique // PIN de 6 dígitos gerado ao vivo (ex: "482910")
   quizId    String
   quiz      Quiz            @relation(fields: [quizId], references: [id], onDelete: Cascade)
   
-  // Turma é opcional: pode ser vinculada durante a aula ou na consolidação posterior
   classId   String?
   class     Class?          @relation(fields: [classId], references: [id], onDelete: SetNull)
 
@@ -326,24 +329,26 @@ model QuizSession {
 }
 
 model StudentAnswer {
-  id               String      @id @default(uuid())
-  sessionId        String
-  session          QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  questionId       String
-  question         Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
-  userId           String
-  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                  String      @id @default(uuid())
+  sessionId           String
+  session             QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId          String
+  question            Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  userId              String
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  selectedOptionId String?
-  textAnswer       String?
-  numericValue     Float?
-  puzzleOrder      Json?
+  selectedOptionId    String?
+  selectedOptionIds   Json?       // Lista de opções marcadas na MULTI_SELECT
+  matchingPairsAnswer Json?       // Mapa de pares conectados na MATCHING
+  textAnswer          String?
+  numericValue        Float?
+  puzzleOrder         Json?
 
-  isCorrect        Boolean
-  scoreEarned      Int         @default(0)
-  timeRemaining    Int
+  isCorrect           Boolean
+  scoreEarned         Int         @default(0)
+  timeRemaining       Int
 
-  createdAt        DateTime    @default(now())
+  createdAt           DateTime    @default(now())
 
   @@map("student_answers")
 }
@@ -355,7 +360,6 @@ model ExamSubmission {
   userId           String
   user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   
-  // Turma opcional
   classId          String?
   class            Class?       @relation(fields: [classId], references: [id], onDelete: SetNull)
 
