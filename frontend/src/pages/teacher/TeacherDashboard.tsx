@@ -164,6 +164,20 @@ export const TeacherDashboard: React.FC = () => {
   const [quizResults, setQuizResults] = useState<any | null>(null);
   const [showPodium, setShowPodium] = useState(false);
 
+  // Controle de Zoom do QR Code
+  const [isQrZoomOpen, setIsQrZoomOpen] = useState(false);
+
+  // Listener para fechar modal com tecla ESC
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isQrZoomOpen) {
+        setIsQrZoomOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isQrZoomOpen]);
+
   // Estado do Modal de Atividade Salva
   const [savedModalData, setSavedModalData] = useState<{
     isOpen: boolean;
@@ -1018,8 +1032,29 @@ export const TeacherDashboard: React.FC = () => {
                         </p>
                       </div>
 
-                      <div className="bg-white p-3 rounded-2xl inline-block shadow-2xl transition-transform hover:scale-105 duration-300">
-                        <img src={selectedQr.qrCodeImage} alt="QR Code da Turma" className="w-36 h-36 object-contain" />
+                      {/* QR CODE CLICÁVEL PARA PROJEÇÃO EXPANDIDA */}
+                      <div
+                        onClick={() => setIsQrZoomOpen(true)}
+                        className="bg-white p-3.5 rounded-2xl inline-block shadow-2xl transition-all duration-300 hover:scale-105 hover:ring-4 hover:ring-blue-500/50 cursor-pointer relative group select-none"
+                        title="Clique para projetar o QR Code em tela cheia para os alunos"
+                      >
+                        <img
+                          src={selectedQr.qrCodeImage}
+                          alt="QR Code da Turma"
+                          className="w-36 h-36 object-contain pointer-events-none"
+                        />
+                        <div className="absolute inset-0 bg-blue-600/10 opacity-0 group-hover:opacity-100 transition-opacity rounded-2xl flex items-center justify-center">
+                          <span 
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIsQrZoomOpen(true);
+                            }}
+                            className="bg-slate-950/85 text-white text-[10px] font-black uppercase px-2.5 py-1 rounded-lg border border-slate-700 shadow-md flex items-center gap-1.5 cursor-pointer hover:bg-blue-600 transition-colors"
+                          >
+                            <Maximize2 className="w-3 h-3 text-blue-400" />
+                            <span>Ampliar</span>
+                          </span>
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5 text-xs text-slate-400">
@@ -1439,6 +1474,74 @@ export const TeacherDashboard: React.FC = () => {
             handleTabChange('quizzes');
           }}
         />
+
+        {/* ⚡ MODAL DE PROJEÇÃO DO QR CODE EM TELA CHEIA (INSERIDO DENTRO DA ÁRVORE JSX) */}
+        {isQrZoomOpen && selectedQr && (
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-xl animate-fade-in font-sans"
+            onClick={() => setIsQrZoomOpen(false)}
+          >
+            <div
+              className="bg-slate-900 border-2 border-blue-500/40 rounded-3xl p-6 sm:p-8 max-w-lg w-full flex flex-col items-center text-center shadow-[0_0_50px_rgba(59,130,246,0.3)] relative"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setIsQrZoomOpen(false)}
+                className="absolute top-4 right-4 p-2 text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
+                title="Fechar visualização ampliada (Esc)"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="flex items-center gap-2 text-xs font-black uppercase text-blue-400 tracking-wider mb-2">
+                <QrCode className="w-4 h-4" />
+                <span>Projeção para Conexão dos Alunos</span>
+              </div>
+
+              <h3 className="text-xl sm:text-2xl font-black text-white leading-tight">
+                {activeClassData?.course?.name || 'Treinamento Técnico'}
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Turma: <strong className="text-blue-300 font-mono">{selectedQr.classCode}</strong>
+              </p>
+
+              {/* QR CODE GIGANTE CENTRALIZADO */}
+              <div className="bg-white p-5 rounded-3xl my-6 shadow-2xl border-4 border-slate-800">
+                <img
+                  src={selectedQr.qrCodeImage}
+                  alt="QR Code Ampliado da Turma"
+                  className="w-64 h-64 sm:w-80 sm:h-80 object-contain"
+                />
+              </div>
+
+              {/* CÓDIGO PIN MANUAL EM DESTAQUE */}
+              <div className="w-full bg-slate-950 border border-slate-800 p-3.5 rounded-2xl space-y-1">
+                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
+                  Ou acerte a entrada manual com o código:
+                </span>
+                <div className="flex items-center justify-center gap-2">
+                  <span className="text-2xl sm:text-3xl font-mono font-black text-white tracking-widest drop-shadow">
+                    {selectedQr.classCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyCode(selectedQr.classCode)}
+                    className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg transition-colors cursor-pointer"
+                    title="Copiar código"
+                  >
+                    {copiedCode ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-400 mt-4 flex items-center justify-center gap-1.5">
+                <Smartphone className="w-4 h-4 text-blue-400 shrink-0" />
+                <span>Aponte a câmera do celular para ingressar diretamente na turma</span>
+              </p>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
