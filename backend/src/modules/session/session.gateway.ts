@@ -50,6 +50,12 @@ interface ActiveQuestionState {
   launchedAt: number;
 }
 
+interface ExamWarmupState {
+  examTitle: string;
+  seconds: number;
+  startedAt: number;
+}
+
 interface RoomState {
   roomKey: string;             // Pode ser classId ou o PINCode de 6 dígitos
   pinCode?: string;
@@ -62,6 +68,7 @@ interface RoomState {
   currentQuestionIndex: number;
   currentQuestionState: ActiveQuestionState | null;
   activeFormalExam: any | null;
+  examWarmup: ExamWarmupState | null;
   answersHistory: { [userId: string]: { [questionIndex: number]: boolean } };
   roundOptionVotes: { [userId: string]: number };
   roundMultiVotes: { [userId: string]: number[] };
@@ -141,6 +148,8 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         room.answersHistory = {};
         room.roundOptionVotes = {};
         room.roundMultiVotes = {};
+        room.activeFormalExam = null;
+        room.examWarmup = null;
         this.broadcastRoomStatus(roomKey);
       }
     }
@@ -157,6 +166,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         currentQuestionIndex: 0,
         currentQuestionState: null,
         activeFormalExam: null,
+        examWarmup: null,
         answersHistory: {},
         roundOptionVotes: {},
         roundMultiVotes: {},
@@ -164,6 +174,25 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       };
     }
     return this.rooms[roomKey];
+  }
+
+  // Resolve a chave primária canônica da sala (UUID da turma quando existir)
+  private async resolvePrimaryRoomKey(rawKey?: string, classId?: string): Promise<{ primaryKey: string; foundClass: any | null }> {
+    const activeKey = rawKey || classId || '';
+    if (!activeKey) return { primaryKey: '', foundClass: null };
+
+    const foundClass = await this.prisma.class.findFirst({
+      where: {
+        OR: [
+          ...(classId ? [{ id: classId }] : []),
+          { id: activeKey },
+          { code: activeKey },
+        ],
+      },
+    });
+
+    const primaryKey = foundClass?.id || classId || activeKey;
+    return { primaryKey, foundClass };
   }
 
   private broadcastRoomStatus(roomKey: string) {
@@ -239,7 +268,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     });
   }
 
-  // 2. ENTRADA DO ALUNO
+  // 2. ENTRADA DO ALUNO (COM SINCRONIZAÇÃO AUTOMÁTICA PARA ATRASADOS)
   @SubscribeMessage('join_room')
   async handleJoinRoom(
     @MessageBody()
@@ -259,29 +288,21 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     },
     @ConnectedSocket() client: Socket,
   ) {
-    let activeKey = data.pinCode || data.roomKey || data.classId;
+    const activeKey = data.pinCode || data.roomKey || data.classId;
     if (!activeKey) return;
 
-    let foundClass = await this.prisma.class.findFirst({
-      where: {
-        OR: [
-          ...(data.classId ? [{ id: data.classId }] : []),
-          { id: activeKey },
-          { code: activeKey },
-        ],
-      },
-    });
-
-    const resolvedClassId = foundClass?.id || data.classId;
+    const { primaryKey: primaryRoomKey, foundClass } = await this.resolvePrimaryRoomKey(
+      activeKey,
+      data.classId,
+    );
 
     client.join(activeKey);
     client.join(`room_${activeKey}`);
-    if (resolvedClassId && resolvedClassId !== activeKey) {
-      client.join(resolvedClassId);
-      client.join(`room_${resolvedClassId}`);
+    if (primaryRoomKey && primaryRoomKey !== activeKey) {
+      client.join(primaryRoomKey);
+      client.join(`room_${primaryRoomKey}`);
     }
 
-    const primaryRoomKey = resolvedClassId || activeKey;
     const room = this.getOrCreateRoom(primaryRoomKey);
     room.classId = primaryRoomKey;
     if (data.pinCode) room.pinCode = data.pinCode;
@@ -385,9 +406,35 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         room.scores[effectiveUserId].document = cleanDoc || userRecord.document || undefined;
       }
 
+      // Entrega imediata e individual da avaliação em andamento (somente para o aluno atrasado)
       if (room.activeFormalExam) {
-        client.emit('formal_exam_launched', room.activeFormalExam);
-        client.emit('question_launched', room.activeFormalExam);
+        const totalSecs = (Number(room.activeFormalExam.durationMinutes) || 45) * 60;
+        const elapsedSecs = room.activeFormalExam.launchedAt
+          ? Math.floor((Date.now() - room.activeFormalExam.launchedAt) / 1000)
+          : 0;
+        const remainingSecs = Math.max(60, totalSecs - elapsedSecs);
+
+        const syncedExamPayload = {
+          ...room.activeFormalExam,
+          timeLimitSeconds: remainingSecs,
+          remainingSeconds: remainingSecs,
+          durationMinutes: Math.max(1, Math.ceil(remainingSecs / 60)),
+        };
+
+        client.emit('formal_exam_launched', syncedExamPayload);
+        client.emit('question_launched', syncedExamPayload);
+      } else if (room.examWarmup) {
+        const elapsedWarmup = Math.floor((Date.now() - room.examWarmup.startedAt) / 1000);
+        const remainingWarmup = room.examWarmup.seconds - elapsedWarmup;
+        if (remainingWarmup > 0) {
+          client.emit('exam_warmup', {
+            classId: primaryRoomKey,
+            examTitle: room.examWarmup.examTitle,
+            seconds: remainingWarmup,
+          });
+        } else {
+          room.examWarmup = null;
+        }
       } else if (room.currentQuestionState) {
         const elapsedSecs = Math.floor((Date.now() - room.currentQuestionState.launchedAt) / 1000);
         const remainingSecs = Math.max(0, room.currentQuestionState.timeLimitSeconds - elapsedSecs);
@@ -407,16 +454,52 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
+  // 2.5. AQUECIMENTO / CONTAGEM REGRESSIVA DE 8 SEGUNDOS ANTES DA AVALIAÇÃO FORMAL
+  @SubscribeMessage('exam_warmup')
+  async handleExamWarmup(
+    @MessageBody() data: { roomKey?: string; classId?: string; pinCode?: string; examTitle: string; seconds?: number },
+  ) {
+    const rawKey = data.pinCode || data.roomKey || data.classId;
+    if (!rawKey) return;
+
+    const { primaryKey } = await this.resolvePrimaryRoomKey(rawKey, data.classId);
+    const room = this.getOrCreateRoom(primaryKey);
+    const seconds = Number(data.seconds) || 8;
+
+    room.examWarmup = {
+      examTitle: data.examTitle || 'Avaliação Oficial',
+      seconds,
+      startedAt: Date.now(),
+    };
+
+    const payload = {
+      classId: primaryKey,
+      examTitle: room.examWarmup.examTitle,
+      seconds,
+    };
+
+    this.server.to(primaryKey).emit('exam_warmup', payload);
+    this.server.to(`room_${primaryKey}`).emit('exam_warmup', payload);
+    if (rawKey !== primaryKey) {
+      this.server.to(rawKey).emit('exam_warmup', payload);
+      this.server.to(`room_${rawKey}`).emit('exam_warmup', payload);
+    }
+  }
+
   // 3. LANÇAMENTO DA AVALIAÇÃO FORMAL
   @SubscribeMessage('launch_formal_exam')
   async handleLaunchFormalExam(
     @ConnectedSocket() client: Socket,
     @MessageBody() data: any,
   ) {
-    const roomKey = data.pinCode || data.roomKey || data.classId;
-    if (!roomKey) return;
+    const rawKey = data.pinCode || data.roomKey || data.classId;
+    if (!rawKey) return;
 
+    const { primaryKey: roomKey } = await this.resolvePrimaryRoomKey(rawKey, data.classId);
     const room = this.getOrCreateRoom(roomKey);
+    room.classId = roomKey;
+    room.examWarmup = null;
+
     let payload = data;
 
     if (!data.questions || data.questions.length === 0) {
@@ -437,7 +520,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
       payload = {
         roomKey,
-        classId: data.classId || undefined,
+        classId: roomKey,
         quizId: fullExam.id,
         id: fullExam.id,
         quizTitle: fullExam.title,
@@ -452,13 +535,46 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       };
     }
 
-    room.activeFormalExam = payload;
+    const enrichedPayload = {
+      ...payload,
+      classId: roomKey,
+      roomKey,
+      launchedAt: Date.now(),
+    };
+
+    room.activeFormalExam = enrichedPayload;
     room.currentQuestionState = null;
 
-    this.server.to(roomKey).emit('formal_exam_launched', payload);
-    this.server.to(`room_${roomKey}`).emit('formal_exam_launched', payload);
-    this.server.to(roomKey).emit('question_launched', payload);
-    this.server.to(`room_${roomKey}`).emit('question_launched', payload);
+    this.server.to(roomKey).emit('formal_exam_launched', enrichedPayload);
+    this.server.to(`room_${roomKey}`).emit('formal_exam_launched', enrichedPayload);
+    this.server.to(roomKey).emit('question_launched', enrichedPayload);
+    this.server.to(`room_${roomKey}`).emit('question_launched', enrichedPayload);
+
+    if (rawKey !== roomKey) {
+      this.server.to(rawKey).emit('formal_exam_launched', enrichedPayload);
+      this.server.to(`room_${rawKey}`).emit('formal_exam_launched', enrichedPayload);
+      this.server.to(rawKey).emit('question_launched', enrichedPayload);
+      this.server.to(`room_${rawKey}`).emit('question_launched', enrichedPayload);
+    }
+  }
+
+  // 3.5. ENCERRAMENTO DA AVALIAÇÃO FORMAL (LIMPA ESTADO ATIVO PARA FUTUROS ACESSOS)
+  @SubscribeMessage('finish_formal_exam')
+  async handleFinishFormalExam(
+    @MessageBody() data: { roomKey?: string; classId?: string; pinCode?: string },
+  ) {
+    const rawKey = data.pinCode || data.roomKey || data.classId;
+    if (!rawKey) return;
+
+    const { primaryKey } = await this.resolvePrimaryRoomKey(rawKey, data.classId);
+    const room = this.rooms[primaryKey];
+    if (room) {
+      room.activeFormalExam = null;
+      room.examWarmup = null;
+    }
+
+    this.server.to(primaryKey).emit('formal_exam_ended', { classId: primaryKey });
+    this.server.to(`room_${primaryKey}`).emit('formal_exam_ended', { classId: primaryKey });
   }
 
   // 4. LANÇAMENTO DE QUIZ GAMIFICADO (COM RESET DE RODADAS E SUPORTE A REPETIÇÃO)
@@ -491,14 +607,15 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
     const room = this.getOrCreateRoom(roomKey);
     room.activeFormalExam = null;
+    room.examWarmup = null;
     room.currentTotalTime = Number(data.timeLimitSeconds) || 60;
     room.currentQuestionIndex = Number(data.questionIndex) || 0;
 
-    // ⚡ Limpeza dos votos da rodada atual para permitir repetição do quiz
+    // Limpeza dos votos da rodada atual para permitir repetição do quiz
     room.roundOptionVotes = {};
     room.roundMultiVotes = {};
 
-    // ⚡ Limpa o registro desta questão específica para todos os alunos (permite responder novamente)
+    // Limpa o registro desta questão específica para todos os alunos (permite responder novamente)
     Object.keys(room.answersHistory).forEach((uid) => {
       if (room.answersHistory[uid]) {
         delete room.answersHistory[uid][room.currentQuestionIndex];
@@ -579,7 +696,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
     room.currentQuestionState = questionPayload;
 
-    // ⚡ Se for o início do quiz (questão 1), zera o histórico de pontuações e acertos acumulados
+    // Se for o início do quiz (questão 1), zera o histórico de pontuações e acertos acumulados
     if (room.currentQuestionIndex === 0) {
       room.answersHistory = {};
       Object.keys(room.scores).forEach((uid) => {
@@ -657,7 +774,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const currentQ = room.currentQuestionState;
 
     if (currentQ) {
-      // 🧩 Validação de PUZZLE
+      // Validação de PUZZLE
       if (currentQ.type === 'PUZZLE') {
         const originalOptions = currentQ.originalOptions || currentQ.options || [];
         const correctTexts = originalOptions.map((o: any) => o.text.trim().toLowerCase());
@@ -670,7 +787,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         }
       }
 
-      // ☑ Validação de MULTI_SELECT
+      // Validação de MULTI_SELECT
       else if (currentQ.type === 'MULTI_SELECT') {
         const targetIndexes = currentQ.correctIndexes || [];
         const studentIndexes = data.selectedOptionsIndexes || [];
@@ -682,7 +799,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         }
       }
 
-      // ⇄ Validação de MATCHING
+      // Validação de MATCHING
       else if (currentQ.type === 'MATCHING') {
         if (data.correctPairsCount !== undefined && data.totalPairsCount !== undefined) {
           isCorrect = data.correctPairsCount === data.totalPairsCount && data.totalPairsCount > 0;
@@ -840,7 +957,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       trueVotes: trueVoteCount,
       falseVotes: falseVoteCount,
       isTrueCorrect: isTrueTheCorrectAnswer,
-      correctIndexes, // Array de índices corretos para o telão iluminar todas
+      correctIndexes,
       matchingPairs: room.currentQuestionState?.matchingPairs || [],
       sliderTarget: activeSlider?.target !== undefined ? Number(activeSlider.target) : 50,
       sliderMin: activeSlider?.min !== undefined ? Number(activeSlider.min) : 0,
@@ -1107,6 +1224,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const room = this.getOrCreateRoom(key);
     room.currentQuestionState = null;
     room.activeFormalExam = null;
+    room.examWarmup = null;
     room.scores = {};
     room.answersHistory = {};
     room.roundOptionVotes = {};

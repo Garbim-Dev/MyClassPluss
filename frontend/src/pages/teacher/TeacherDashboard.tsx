@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../../services/api';
 import { getSocket } from '../../services/socket';
@@ -122,7 +122,7 @@ export const TeacherDashboard: React.FC = () => {
     }
 
     const subTabFromUrl = searchParams.get('subtab') as AcademicSubTab;
-    const validSubTabs: AcademicSubTab[] = ['institutions', 'courses', 'subjects', 'rooms', 'classes', 'history', 'backup'];
+    const validSubTabs: AcademicSubTab[] = ['institutions', 'courses', 'subjects', 'rooms', 'classes', 'students', 'history', 'backup'];
     if (subTabFromUrl && validSubTabs.includes(subTabFromUrl)) {
       setAcademicSubTabState(subTabFromUrl);
       sessionStorage.setItem('@MyClassPluss:academicSubTab', subTabFromUrl);
@@ -156,6 +156,19 @@ export const TeacherDashboard: React.FC = () => {
   const [selectedClassForDetails, setSelectedClassForDetails] = useState<string | null>(null);
   const [isDossierModalOpen, setIsDossierModalOpen] = useState(false);
 
+  // Estado persistente da Avaliação Formal em andamento (permite minimizar e retornar sem perder entregas/tempo)
+  const [formalExamRunning, setFormalExamRunning] = useState(false);
+  const [activeFormalExam, setActiveFormalExam] = useState<any | null>(null);
+  const [examStartedAt, setExamStartedAt] = useState<number | null>(null);
+  const [examSubmissions, setExamSubmissions] = useState<any[]>([]);
+
+  const formalExamRunningRef = useRef(formalExamRunning);
+  const activeFormalExamRef = useRef(activeFormalExam);
+  useEffect(() => {
+    formalExamRunningRef.current = formalExamRunning;
+    activeFormalExamRef.current = activeFormalExam;
+  }, [formalExamRunning, activeFormalExam]);
+
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [quizRunning, setQuizRunning] = useState(false);
   const [countdown, setCountdown] = useState(0);
@@ -167,7 +180,7 @@ export const TeacherDashboard: React.FC = () => {
   // Controle de Zoom do QR Code
   const [isQrZoomOpen, setIsQrZoomOpen] = useState(false);
 
-  // Listener para fechar modal com tecla ESC
+  // Listener para fechar modal de zoom com tecla ESC
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isQrZoomOpen) {
@@ -292,19 +305,66 @@ export const TeacherDashboard: React.FC = () => {
       setShowPodium(true);
     };
 
+    // Escuta contínua de entregas da Avaliação Formal (funciona mesmo com o monitor minimizado)
+    const handleExamSubmissionEvent = (data: any) => {
+      if (!data || !formalExamRunningRef.current) return;
+
+      const currentExam = activeFormalExamRef.current;
+      if (data.quizId && currentExam?.id && String(data.quizId) !== String(currentExam.id)) {
+        return;
+      }
+
+      const rawGrade = data.totalScore !== undefined ? data.totalScore : data.finalGrade;
+      const normalizedScore = Number(Number(rawGrade ?? 0).toFixed(1));
+
+      const normalizedPayload = {
+        ...data,
+        userId: String(data.userId || data.id || ''),
+        userName: data.userName || data.fullName || 'Aluno',
+        nickname: data.nickname || data.userName || 'Aluno',
+        document: data.document || '',
+        finalGrade: normalizedScore,
+        totalScore: normalizedScore,
+        isApproved: Boolean(data.isApproved !== undefined ? data.isApproved : normalizedScore >= 7.0),
+        totalCorrect: Number(data.totalCorrect ?? 0),
+        totalQuestions: Number(data.totalQuestions ?? currentExam?.questions?.length ?? 1),
+      };
+
+      setExamSubmissions((prev) => {
+        const alreadyExistsIndex = prev.findIndex(
+          (s) =>
+            (s.userId && s.userId === normalizedPayload.userId) ||
+            (s.document && normalizedPayload.document && s.document === normalizedPayload.document) ||
+            (s.studentSessionId && s.studentSessionId === normalizedPayload.studentSessionId)
+        );
+
+        if (alreadyExistsIndex !== -1) {
+          const updated = [...prev];
+          updated[alreadyExistsIndex] = normalizedPayload;
+          return updated;
+        }
+
+        return [normalizedPayload, ...prev];
+      });
+    };
+
     socket.on('room_status', handleRoomStatus);
     socket.on('answer_received_count', handleAnswerCount);
     socket.on('question_ended', handleQuestionEnded);
+    socket.on('exam_submitted_live', handleExamSubmissionEvent);
+    socket.on('exam_submission_received', handleExamSubmissionEvent);
 
     return () => {
       socket.off('connect', joinTeacher);
       socket.off('room_status', handleRoomStatus);
       socket.off('answer_received_count', handleAnswerCount);
       socket.off('question_ended', handleQuestionEnded);
+      socket.off('exam_submitted_live', handleExamSubmissionEvent);
+      socket.off('exam_submission_received', handleExamSubmissionEvent);
     };
   }, [activeClassId, teacherName, activeClassData]);
 
-  // Contagem regressiva oficial da pergunta
+  // Contagem regressiva oficial da pergunta do Quiz Interativo
   useEffect(() => {
     let timer: any;
     if (quizRunning && countdown > 0) {
@@ -376,6 +436,67 @@ export const TeacherDashboard: React.FC = () => {
     emitLaunchQuestion(selectedQuiz, 0);
   };
 
+  // Dispara a Avaliação Formal oficialmente após os 8s de aquecimento no ExamMonitorModal
+  const emitFormalExamNow = useCallback(() => {
+    const examTarget = activeFormalExamRef.current || selectedQuiz;
+    if (!examTarget || !activeClassId) return;
+
+    const now = Date.now();
+    setFormalExamRunning(true);
+    setActiveFormalExam(examTarget);
+    setExamStartedAt(now);
+    setExamSubmissions([]);
+
+    const socket = getSocket();
+
+    const questionsPayload = (examTarget.questions || []).map((item: any, idx: number) => ({
+      id: String(item.id || `q_${idx + 1}`),
+      title: item.title || `Questão ${idx + 1}`,
+      type: item.type || 'MULTIPLE_CHOICE',
+      weight: Number(item.weight) || 1.0,
+      imageUrl: item.imageUrl || null,
+      justification: item.justification || '',
+      sliderConfig: item.sliderConfig || null,
+      matchingPairs: item.matchingPairs || null,
+      options: (item.options || []).map((opt: any, oIdx: number) => ({
+        id: String(opt.id || `opt_${idx}_${oIdx}`),
+        text: opt.text || '',
+        color: opt.color || (['red', 'blue', 'yellow', 'green'][oIdx % 4]),
+        isCorrect: Boolean(opt.isCorrect),
+        correctOrder: opt.correctOrder !== undefined ? Number(opt.correctOrder) : oIdx,
+      })),
+    }));
+
+    const examPayload = {
+      classId: activeClassId,
+      quizId: String(examTarget.id),
+      id: String(examTarget.id),
+      quizType: 'AVALIACAO',
+      type: 'AVALIACAO',
+      quizTitle: examTarget.title || 'Avaliação Oficial',
+      title: examTarget.title || 'Avaliação Oficial',
+      durationMinutes: Number(examTarget.durationMinutes) || 45,
+      totalQuestions: questionsPayload.length,
+      questions: questionsPayload,
+    };
+
+    socket.emit('launch_formal_exam', examPayload);
+  }, [selectedQuiz, activeClassId]);
+
+  // Encerra oficialmente a Avaliação Formal em andamento e abre o Dossiê
+  const handleFinishFormalExam = () => {
+    if (activeClassId) {
+      const socket = getSocket();
+      socket.emit('finish_formal_exam', { classId: activeClassId });
+    }
+    setFormalExamRunning(false);
+    setActiveFormalExam(null);
+    setExamStartedAt(null);
+    setExamSubmissions([]);
+    setIsExamMonitorOpen(false);
+    handleOpenClassReport(activeClassId || undefined);
+  };
+
   const handleLaunchActivity = (quizToLaunch?: any) => {
     const target = quizToLaunch || selectedQuiz;
     if (!target || !target.questions?.length) {
@@ -392,43 +513,30 @@ export const TeacherDashboard: React.FC = () => {
     const normalizedType = normalizeType(target.type);
 
     if (normalizedType === 'AVALIACAO') {
+      // Se essa mesma avaliação já estiver rodando em segundo plano, apenas reabre o monitor
+      if (formalExamRunning && activeFormalExam?.id === target.id) {
+        setIsArenaOpen(false);
+        setIsExamMonitorOpen(true);
+        return;
+      }
+
+      // Se outra avaliação estiver rodando, pede confirmação antes de substituir
+      if (formalExamRunning && activeFormalExam?.id !== target.id) {
+        const confirmReplace = window.confirm(
+          `A avaliação "${activeFormalExam?.title}" já está em andamento.\n\nDeseja encerrá-la para preparar "${target.title}"?`
+        );
+        if (!confirmReplace) return;
+
+        const socket = getSocket();
+        socket.emit('finish_formal_exam', { classId: activeClassId });
+        setFormalExamRunning(false);
+        setExamStartedAt(null);
+        setExamSubmissions([]);
+      }
+
+      setActiveFormalExam(target);
       setIsArenaOpen(false);
       setIsExamMonitorOpen(true);
-
-      const socket = getSocket();
-
-      const questionsPayload = (target.questions || []).map((item: any, idx: number) => ({
-        id: String(item.id || `q_${idx + 1}`),
-        title: item.title || `Questão ${idx + 1}`,
-        type: item.type || 'MULTIPLE_CHOICE',
-        weight: Number(item.weight) || 1.0,
-        imageUrl: item.imageUrl || null,
-        justification: item.justification || '',
-        sliderConfig: item.sliderConfig || null,
-        matchingPairs: item.matchingPairs || null,
-        options: (item.options || []).map((opt: any, oIdx: number) => ({
-          id: String(opt.id || `opt_${idx}_${oIdx}`),
-          text: opt.text || '',
-          color: opt.color || (['red', 'blue', 'yellow', 'green'][oIdx % 4]),
-          isCorrect: Boolean(opt.isCorrect),
-          correctOrder: opt.correctOrder !== undefined ? Number(opt.correctOrder) : oIdx,
-        })),
-      }));
-
-      const examPayload = {
-        classId: activeClassId,
-        quizId: String(target.id),
-        id: String(target.id),
-        quizType: 'AVALIACAO',
-        type: 'AVALIACAO',
-        quizTitle: target.title || 'Avaliação Oficial',
-        title: target.title || 'Avaliação Oficial',
-        durationMinutes: Number(target.durationMinutes) || 45,
-        totalQuestions: questionsPayload.length,
-        questions: questionsPayload,
-      };
-
-      socket.emit('launch_formal_exam', examPayload);
       return;
     }
 
@@ -471,6 +579,14 @@ export const TeacherDashboard: React.FC = () => {
     setAnswersCount(0);
     setCurrentQuestionIndex(0);
     setQuizRunning(false);
+
+    // Limpa estado local de avaliação ao trocar para outra turma
+    if (cls.id !== activeClassId) {
+      setFormalExamRunning(false);
+      setActiveFormalExam(null);
+      setExamStartedAt(null);
+      setExamSubmissions([]);
+    }
 
     setActiveClassData(cls);
     setActiveClassId(cls.id);
@@ -659,6 +775,8 @@ export const TeacherDashboard: React.FC = () => {
   const currentHost = window.location.hostname;
   const accessUrl = `http://${currentHost}:5173/student/join`;
 
+  const currentExamForModal = activeFormalExam || selectedQuiz;
+
   return (
     <div className={`relative min-h-screen ${bgRootClass} overflow-hidden font-sans transition-colors duration-300`}>
       <div className="pointer-events-none fixed inset-0 flex items-center justify-center select-none overflow-hidden opacity-[0.04]">
@@ -767,6 +885,29 @@ export const TeacherDashboard: React.FC = () => {
             </div>
           </div>
         </header>
+
+        {/* BARRA GLOBAL DE RETORNO RÁPIDO QUANDO A PROVA ESTÁ EM SEGUNDO PLANO EM OUTRA ABA */}
+        {formalExamRunning && !isExamMonitorOpen && activeTab !== 'dashboard' && (
+          <div className="p-4 bg-emerald-950/60 border border-emerald-500/50 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
+            <div className="flex items-center gap-2.5 text-emerald-200 text-xs font-bold">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0" />
+              <span>
+                Avaliação Formal em Andamento: <strong className="text-white uppercase">{activeFormalExam?.title}</strong> •{' '}
+                <strong className="text-emerald-300 font-mono">
+                  {examSubmissions.length} / {onlineStudents.length} entregues
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsExamMonitorOpen(true)}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black px-4 py-2 rounded-xl flex items-center gap-1.5 shadow cursor-pointer transition-all active:scale-95 shrink-0"
+            >
+              <Maximize2 className="w-4 h-4" />
+              <span>Voltar ao Monitoramento ao Vivo</span>
+            </button>
+          </div>
+        )}
 
         {/* 1. GESTÃO ACADÊMICA */}
         {activeTab === 'academic' && (
@@ -1171,6 +1312,29 @@ export const TeacherDashboard: React.FC = () => {
                 </div>
               </div>
 
+              {/* BANNER DE RETORNO AO MONITORAMENTO DA AVALIAÇÃO FORMAL EM ANDAMENTO */}
+              {formalExamRunning && (
+                <div className="p-4 bg-emerald-950/50 border border-emerald-500/50 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
+                  <div className="flex items-center gap-2.5 text-emerald-200 text-xs font-bold">
+                    <FileCheck2 className="w-5 h-5 text-emerald-400 shrink-0 animate-pulse" />
+                    <span>
+                      Avaliação Formal em Andamento: <strong className="text-white uppercase">{activeFormalExam?.title}</strong> •{' '}
+                      <span className="font-mono text-emerald-300">
+                        {examSubmissions.length} de {onlineStudents.length} entregues
+                      </span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsExamMonitorOpen(true)}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black px-4 py-2 rounded-xl flex items-center gap-1.5 shadow shadow-emerald-600/30 cursor-pointer transition-all active:scale-95 shrink-0"
+                  >
+                    <Maximize2 className="w-4 h-4" />
+                    <span>Voltar ao Monitoramento ao Vivo</span>
+                  </button>
+                </div>
+              )}
+
               {quizRunning && (
                 <div className="p-4 bg-purple-950/40 border border-purple-500/40 rounded-2xl flex items-center justify-between animate-pulse">
                   <div className="flex items-center gap-2 text-purple-300 text-xs font-bold">
@@ -1224,6 +1388,7 @@ export const TeacherDashboard: React.FC = () => {
                   {filteredQuizzes.map((quiz) => {
                     const badge = getTypeBadge(quiz.type);
                     const isSelected = selectedQuiz?.id === quiz.id;
+                    const isThisExamRunning = formalExamRunning && activeFormalExam?.id === quiz.id;
                     const totalQuestions = quiz.questions?.length || 0;
                     const totalTime = quiz.questions?.reduce(
                       (acc: number, q: any) => acc + (Number(q.timeLimitSeconds) || 30),
@@ -1235,7 +1400,9 @@ export const TeacherDashboard: React.FC = () => {
                         key={quiz.id}
                         onClick={() => setSelectedQuiz(quiz)}
                         className={`p-5 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between space-y-4 ${
-                          isSelected
+                          isThisExamRunning
+                            ? 'bg-emerald-950/30 border-emerald-500/80 ring-1 ring-emerald-500/40 shadow-xl'
+                            : isSelected
                             ? 'bg-blue-950/30 border-blue-500/80 ring-1 ring-blue-500/40 shadow-xl'
                             : 'bg-slate-950/80 border-slate-800/80 hover:border-slate-700'
                         }`}
@@ -1272,10 +1439,23 @@ export const TeacherDashboard: React.FC = () => {
                               e.stopPropagation();
                               handleLaunchActivity(quiz);
                             }}
-                            className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-black px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-md shadow-purple-600/30 cursor-pointer transition-all active:scale-95"
+                            className={`text-white text-xs font-black px-4 py-2 rounded-xl flex items-center gap-1.5 shadow-md cursor-pointer transition-all active:scale-95 ${
+                              isThisExamRunning
+                                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 shadow-emerald-600/30'
+                                : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 shadow-purple-600/30'
+                            }`}
                           >
-                            <Play className="w-3.5 h-3.5 fill-current" />
-                            <span>Lançar no Telão</span>
+                            {isThisExamRunning ? (
+                              <>
+                                <Maximize2 className="w-3.5 h-3.5" />
+                                <span>Voltar ao Monitor</span>
+                              </>
+                            ) : (
+                              <>
+                                <Play className="w-3.5 h-3.5 fill-current" />
+                                <span>Lançar no Telão</span>
+                              </>
+                            )}
                           </button>
                         </div>
                       </div>
@@ -1426,7 +1606,11 @@ export const TeacherDashboard: React.FC = () => {
           onNextQuestion={handleNextQuestion}
           onResetScores={handleResetScores}
           onForceFinishTime={handleForceFinish}
-          onOpenFinalReport={() => {setIsArenaOpen(false); setQuizRunning(false);handleOpenClassReport(activeClassId || undefined)}}
+          onOpenFinalReport={() => {
+            setIsArenaOpen(false);
+            setQuizRunning(false);
+            handleOpenClassReport(activeClassId || undefined);
+          }}
           optRed={selectedQuiz?.questions?.[currentQuestionIndex]?.options?.[0]?.text || ''}
           optBlue={selectedQuiz?.questions?.[currentQuestionIndex]?.options?.[1]?.text || ''}
           optYellow={selectedQuiz?.questions?.[currentQuestionIndex]?.options?.[2]?.text || ''}
@@ -1443,12 +1627,19 @@ export const TeacherDashboard: React.FC = () => {
         <ExamMonitorModal
           isOpen={isExamMonitorOpen}
           onClose={() => setIsExamMonitorOpen(false)}
-          examTitle={selectedQuiz?.title || 'Avaliação Oficial'}
-          durationMinutes={selectedQuiz?.durationMinutes || 45}
-          totalQuestions={selectedQuiz?.questions?.length || 0}
+          examTitle={currentExamForModal?.title || 'Avaliação Oficial'}
+          durationMinutes={currentExamForModal?.durationMinutes || 45}
+          totalQuestions={currentExamForModal?.questions?.length || 0}
           classId={activeClassId || ''}
           onlineStudents={onlineStudents}
-          onOpenFinalReport={() => handleOpenClassReport(activeClassId || undefined)}
+          isExamRunning={formalExamRunning}
+          examStartedAt={examStartedAt}
+          submissions={examSubmissions}
+          onStartExam={emitFormalExamNow}
+          onFinishExam={handleFinishFormalExam}
+          classCode={selectedQr?.classCode || activeClassData?.code || ''}
+          qrCodeImage={selectedQr?.qrCodeImage || ''}
+          joinUrl={selectedQr?.joinUrl || `${accessUrl}?code=${selectedQr?.classCode}&classId=${activeClassId}`}
         />
 
         <ClassDetailsModal
@@ -1475,7 +1666,7 @@ export const TeacherDashboard: React.FC = () => {
           }}
         />
 
-        {/* ⚡ MODAL DE PROJEÇÃO DO QR CODE EM TELA CHEIA (INSERIDO DENTRO DA ÁRVORE JSX) */}
+        {/* MODAL DE PROJEÇÃO DO QR CODE EM TELA CHEIA */}
         {isQrZoomOpen && selectedQr && (
           <div
             className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-xl animate-fade-in font-sans"

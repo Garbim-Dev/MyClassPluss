@@ -1,0 +1,7 @@
+git status
+
+git add .
+
+git commit -m "Detalhes da Atualização"
+
+git push origin main

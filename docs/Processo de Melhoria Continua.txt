@@ -1,0 +1,60 @@
+1. Definir o Identificador Canônico Único (Regra de Entrada)
+No formulário onde o aluno entra na sala (StudentJoin.tsx ou tela de login rápido), o sistema não deve permitir que o campo de documento seja livre/ambíguo.
+
+Defina um padrão institucional claro:
+
+Opção Recomendada (CPF com Máscara e Validação de 11 dígitos):
+
+O CPF é único em todo o território nacional e nunca muda, ao contrário da matrícula da empresa que pode variar se ele for terceirizado ou mudar de contrato.
+
+No frontend, aplique uma máscara estrita (000.000.000-00) e limpe para gravar apenas números (cpf.replace(/\D/g, '')).
+
+Se a instituição/empresa exige a Matrícula:
+
+Crie dois campos separados: Matrícula da Empresa e CPF.
+
+Se mantiver apenas um campo genérico ("Documento / Matrícula"), inclua um seletor rápido (Radio/Toggle):
+
+[x] Matrícula Funcional | [ ] CPF
+
+Com isso, o sistema armazena em colunas distintas no banco de dados (registration vs cpf).
+
+2. Validação Inteligente no Backend (Upsert / Localização por CPF ou Nome)
+Quando o aluno digita os dados para entrar na turma:
+
+Higienização de dados:
+
+Remove pontos, traços e espaços do documento.
+
+Converte o nome para caixa alta e remove espaços duplos (name.trim().toUpperCase()).
+
+Busca prévia por documento:
+
+Procura se já existe um usuário com aquele CPF/matrícula. Se encontrar, aproveita o mesmo ID.
+
+Fallback por similaridade de Nome na mesma Turma:
+
+Se o documento não bateu, mas já existe um aluno matriculado naquela mesma turma com exatamente o mesmo nome completo (ou correspondência fonética/similaridade > 90%):
+
+O sistema pode atualizar o documento secundário daquele aluno existente em vez de criar um novo registro (User / Enrollment).
+
+3. Ferramenta de "Mesclar Alunos Duplicados" (Painel do Instrutor)
+Mesmo com travas, erros humanos acontecem (ex.: aluno digita o próprio nome errado em um dia). No painel de gestão de turmas (ClassDetailsModal.tsx / ClassesManager.tsx), ter um botão de "Mesclar Cadastros" resolve o histórico imediatamente.
+
+Como funciona a mesclagem:
+O instrutor seleciona o Aluno Principal (ex.: "Alice Christina Pereira Cunha - Matrícula 08658512207").
+
+O instrutor seleciona o Cadastro Duplicado (ex.: "Alice Christina P. Cunha - CPF 086585...").
+
+Ao clicar em "Unificar Aluno":
+
+Todas as respostas de avaliações (ExamSubmission), pontos da arena e presenças no diário de classe vinculadas ao cadastro duplicado são migradas para o Aluno Principal.
+
+O cadastro duplicado é excluído da turma.
+
+A pauta e o diário de frequência são recalculados instantaneamente com 100% dos dados consolidados.
+
+19-11-2026
+
+Ia, me deparei com a seguinte situação, iniciei uma avaliação formal e alguns minutos depois deste inicio um aluno atrasado, chegou em sala de aula, existe a possibilidade de deixar na tela de Monitoramento ao vivo o qr code da turma em questão para que aluno(s) atrasado(s) entre(m) na sala e tenha(m) acesso e responder a avaliação?
+Outra questão é a opção sair e deixar a prova rodando, uma fez que usei esta opção como volto para o monitoramento ao vivo desta avaliação?
