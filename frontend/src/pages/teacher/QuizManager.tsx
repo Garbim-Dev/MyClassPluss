@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../../services/api';
 import { AiImportModal } from './AiImportModal';
 import { AvalManager } from './AvalManager';
@@ -35,15 +35,18 @@ import {
   BookOpen,
   CheckSquare,
   ArrowRightLeft,
+  Wand2,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 
-type QuestionType = 
-  | 'MULTIPLE_CHOICE' 
-  | 'TRUE_FALSE' 
-  | 'FAST_ANSWER' 
-  | 'SLIDER' 
-  | 'PUZZLE' 
-  | 'MULTI_SELECT' 
+type QuestionType =
+  | 'MULTIPLE_CHOICE'
+  | 'TRUE_FALSE'
+  | 'FAST_ANSWER'
+  | 'SLIDER'
+  | 'PUZZLE'
+  | 'MULTI_SELECT'
   | 'MATCHING';
 
 type ActivityType = 'QUIZ_INTERATIVO' | 'AVALIACAO' | 'ATIVIDADE';
@@ -58,6 +61,8 @@ interface QuestionDraft {
   id: string;
   title: string;
   imageUrl?: string;
+  needsImage?: boolean;
+  imagePrompt?: string;
   type: QuestionType;
   timeLimitSeconds: number;
   weight?: number;
@@ -103,6 +108,12 @@ export const QuizManager: React.FC = () => {
   const [printExamData, setPrintExamData] = useState<any | null>(null);
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
 
+  // ⚡ Estados para geração automatizada de imagens com IA
+  const [generatingMap, setGeneratingMap] = useState<Record<string, boolean>>({});
+  const [isBatchGenerating, setIsBatchGenerating] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
+  const cancelBatchRef = useRef(false);
+
   // Estado do Modal de Conclusão / Atividade Salva com Sucesso
   const [savedModalData, setSavedModalData] = useState<{
     isOpen: boolean;
@@ -121,6 +132,8 @@ export const QuizManager: React.FC = () => {
     id,
     title: '',
     imageUrl: '',
+    needsImage: false,
+    imagePrompt: '',
     type: 'MULTIPLE_CHOICE',
     timeLimitSeconds: 30,
     weight: 2.5,
@@ -211,6 +224,12 @@ export const QuizManager: React.FC = () => {
     return found?.name || 'Disciplina Selecionada';
   }, [subjects, filterSubjectId]);
 
+  // Quantidade de questões marcadas com needsImage = true que ainda não possuem imagem
+  const pendingAiImagesCount = useMemo(
+    () => questions.filter((q) => q.needsImage && !q.imageUrl).length,
+    [questions]
+  );
+
   const handleAddQuestion = () => {
     setQuestions([...questions, createInitialQuestion(Date.now().toString())]);
   };
@@ -298,6 +317,8 @@ export const QuizManager: React.FC = () => {
       id: Date.now().toString(),
       title: savedQ.title || '',
       imageUrl: savedQ.imageUrl || '',
+      needsImage: Boolean(savedQ.needsImage || savedQ.imageUrl),
+      imagePrompt: savedQ.imagePrompt || '',
       type: savedQ.type || 'MULTIPLE_CHOICE',
       timeLimitSeconds: Number(savedQ.timeLimitSeconds) || 30,
       weight: 2.5,
@@ -387,6 +408,103 @@ export const QuizManager: React.FC = () => {
     } catch (err: any) {
       console.error('Erro ao enviar imagem para o servidor:', err);
       alert(err.response?.data?.message || 'Erro ao realizar upload da imagem.');
+    }
+  };
+
+  // ⚡ Geração individual de imagem por IA para uma questão específica
+  const handleGenerateSingleAiImage = async (questionId: string) => {
+    const targetQ = questions.find((q) => q.id === questionId);
+    if (!targetQ) return;
+
+    if (!targetQ.imagePrompt?.trim() && !targetQ.title?.trim()) {
+      alert('Preencha o enunciado ou o prompt visual da questão antes de gerar a imagem.');
+      return;
+    }
+
+    setGeneratingMap((prev) => ({ ...prev, [questionId]: true }));
+    setError('');
+
+    try {
+      const res = await api.post('/upload/generate-ai', {
+        prompt: targetQ.imagePrompt?.trim() || undefined,
+        questionTitle: targetQ.title?.trim() || undefined,
+      });
+
+      const savedUrl =
+        res.data?.url ||
+        res.data?.fileUrl ||
+        (res.data?.filename ? `/uploads/${res.data.filename}` : '');
+
+      if (savedUrl) {
+        setQuestions((prev) =>
+          prev.map((q) =>
+            q.id === questionId ? { ...q, imageUrl: savedUrl, needsImage: true } : q
+          )
+        );
+      }
+    } catch (err: any) {
+      console.error('Erro ao gerar imagem por IA:', err);
+      alert(
+        err.response?.data?.message ||
+          'Erro ao gerar imagem com IA. Verifique a conexão e a chave configurada no backend.'
+      );
+    } finally {
+      setGeneratingMap((prev) => ({ ...prev, [questionId]: false }));
+    }
+  };
+
+  // ⚡ Geração em lote controlada (fila sequencial) para questões marcadas com needsImage === true
+  const handleGenerateBatchAiImages = async () => {
+    const targets = questions.filter((q) => q.needsImage && !q.imageUrl);
+    if (targets.length === 0) return;
+
+    cancelBatchRef.current = false;
+    setIsBatchGenerating(true);
+    setBatchProgress({ current: 0, total: targets.length });
+    setError('');
+
+    let failures = 0;
+
+    for (let i = 0; i < targets.length; i++) {
+      if (cancelBatchRef.current) break;
+
+      const item = targets[i];
+      setBatchProgress({ current: i + 1, total: targets.length });
+      setGeneratingMap((prev) => ({ ...prev, [item.id]: true }));
+
+      try {
+        const res = await api.post('/upload/generate-ai', {
+          prompt: item.imagePrompt?.trim() || undefined,
+          questionTitle: item.title?.trim() || undefined,
+        });
+
+        const savedUrl =
+          res.data?.url ||
+          res.data?.fileUrl ||
+          (res.data?.filename ? `/uploads/${res.data.filename}` : '');
+
+        if (savedUrl) {
+          setQuestions((prev) =>
+            prev.map((q) =>
+              q.id === item.id ? { ...q, imageUrl: savedUrl, needsImage: true } : q
+            )
+          );
+        }
+      } catch (err) {
+        failures++;
+        console.error(`Falha ao gerar imagem IA da questão ${item.id}:`, err);
+      } finally {
+        setGeneratingMap((prev) => ({ ...prev, [item.id]: false }));
+      }
+    }
+
+    setIsBatchGenerating(false);
+    setBatchProgress(null);
+
+    if (failures > 0 && !cancelBatchRef.current) {
+      setError(
+        `${failures} imagem(ns) não puderam ser geradas no lote. Você pode clicar em "Gerar com IA" individualmente nos itens pendentes.`
+      );
     }
   };
 
@@ -491,10 +609,16 @@ export const QuizManager: React.FC = () => {
           }));
         }
 
+        const parsedImagePrompt = typeof q.imagePrompt === 'string' ? q.imagePrompt.trim() : '';
+        const parsedNeedsImage =
+          q.needsImage !== undefined ? Boolean(q.needsImage) : Boolean(parsedImagePrompt);
+
         return {
           id: (Date.now() + qIdx).toString(),
           title: q.title || '',
           imageUrl: q.imageUrl || '',
+          needsImage: parsedNeedsImage,
+          imagePrompt: parsedImagePrompt,
           type: qType,
           timeLimitSeconds: Number(q.timeLimitSeconds || 30),
           weight: 2.5,
@@ -582,6 +706,8 @@ export const QuizManager: React.FC = () => {
           id: q.id || Date.now().toString(),
           title: q.title,
           imageUrl: q.imageUrl || '',
+          needsImage: Boolean(q.imageUrl),
+          imagePrompt: '',
           type: (q.type as QuestionType) || 'MULTIPLE_CHOICE',
           timeLimitSeconds: q.timeLimitSeconds || 30,
           weight: 2.5,
@@ -861,7 +987,7 @@ export const QuizManager: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => setIsQuestionBankOpen(true)}
@@ -939,491 +1065,606 @@ export const QuizManager: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-6 pt-2">
-              {questions.map((q, qIdx) => (
-                <div
-                  key={q.id}
-                  className="p-5 bg-slate-950/80 border border-slate-800 rounded-3xl space-y-4 shadow-lg hover:border-slate-700 transition-colors"
-                >
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-slate-800/80 pb-3 gap-3">
-                    <span className="text-xs font-black uppercase text-purple-400 tracking-wider flex items-center gap-1.5">
-                      <Sparkles className="w-4 h-4 text-amber-400" />
-                      <span>Questão {qIdx + 1} de {questions.length}</span>
-                    </span>
-
-                    <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end flex-wrap">
-                      <div className="flex items-center gap-1.5">
-                        <label className="text-xs font-bold text-slate-400">Tipo:</label>
-                        <select
-                          value={q.type}
-                          onChange={(e) => handleUpdateQuestion(qIdx, 'type', e.target.value as QuestionType)}
-                          className="bg-slate-900 border border-purple-500/40 text-purple-300 text-xs px-2.5 py-1.5 rounded-xl font-bold focus:outline-none cursor-pointer"
-                        >
-                          <option value="MULTIPLE_CHOICE">▲ 4 Alternativas Coloridas (1 Correta)</option>
-                          <option value="MULTI_SELECT">☑ Múltipla Escolha (Várias Corretas)</option>
-                          <option value="MATCHING">⇄ Associação de Colunas / Pares</option>
-                          <option value="TRUE_FALSE">✓/✗ Verdadeiro ou Falso</option>
-                          <option value="FAST_ANSWER">✎ Resposta Curta</option>
-                          <option value="SLIDER">⎚ Slider Numérico</option>
-                          <option value="PUZZLE">🧩 Puzzle / Ordenação</option>
-                        </select>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <label className="text-xs text-slate-400">Tempo:</label>
-                        <select
-                          value={q.timeLimitSeconds}
-                          onChange={(e) => handleUpdateQuestion(qIdx, 'timeLimitSeconds', Number(e.target.value))}
-                          className="bg-slate-900 border border-slate-700 text-white text-xs px-2 py-1 rounded-lg focus:outline-none cursor-pointer"
-                        >
-                          <option value={10}>10s</option>
-                          <option value={20}>20s</option>
-                          <option value={30}>30s</option>
-                          <option value={45}>45s</option>
-                          <option value={60}>60s</option>
-                          <option value={90}>90s</option>
-                          <option value={120}>2 min</option>
-                          <option value={300}>5 min</option>
-                        </select>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleSaveToPersonalBank(q)}
-                        className="text-slate-500 hover:text-amber-400 p-1.5 rounded-lg transition-colors cursor-pointer"
-                        title="Salvar esta questão no meu Acervo Pessoal"
-                      >
-                        <BookmarkPlus className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveQuestion(qIdx)}
-                        className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg transition-colors cursor-pointer"
-                        title="Remover item"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <input
-                    required
-                    placeholder={`Enunciado da Questão ${qIdx + 1}...`}
-                    value={q.title}
-                    onChange={(e) => handleUpdateQuestion(qIdx, 'title', e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-800 focus:border-purple-500 p-3 rounded-xl text-white text-sm font-semibold focus:outline-none"
-                  />
-
-                  {/* IMAGEM COM PREVIEW E UPLOAD */}
-                  <div className="p-3 bg-slate-900/60 border border-slate-800 border-dashed rounded-2xl flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <ImageIcon className="w-4 h-4 text-purple-400" />
-                      <span className="text-xs text-slate-300 font-medium">Foto / Esquema ilustrativo (opcional)</span>
-                    </div>
-
-                    {q.imageUrl ? (
-                      <div className="relative">
-                        <img
-                          src={formatImageUrl(q.imageUrl)}
-                          alt="Preview da Questão"
-                          onError={(e) => {
-                            (e.target as HTMLImageElement).style.display = 'none';
-                          }}
-                          className="h-14 w-24 object-contain rounded-lg border border-slate-700 bg-slate-950 p-1 shadow-md"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateQuestion(qIdx, 'imageUrl', '')}
-                          className="absolute -top-1.5 -right-1.5 bg-red-600 hover:bg-red-500 text-white p-0.5 rounded-full cursor-pointer shadow-md transition-colors"
-                          title="Remover imagem"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
+            {/* ⚡ BARRA DE GERAÇÃO DE IMAGENS EM LOTE POR IA */}
+            {(pendingAiImagesCount > 0 || isBatchGenerating) && (
+              <div className="p-4 bg-gradient-to-r from-indigo-950/70 via-purple-950/50 to-slate-950 border border-purple-500/40 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-purple-500/20 text-purple-300 rounded-xl border border-purple-500/30 shrink-0">
+                    {isBatchGenerating ? (
+                      <Loader2 className="w-5 h-5 animate-spin text-amber-300" />
                     ) : (
-                      <label className="cursor-pointer bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors">
-                        <span>Anexar Imagem</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) => handleImageUpload(qIdx, e)}
-                          className="hidden"
-                        />
-                      </label>
+                      <Wand2 className="w-5 h-5 text-amber-300" />
                     )}
                   </div>
+                  <div>
+                    <h4 className="text-xs font-black uppercase tracking-wider text-white">
+                      {isBatchGenerating && batchProgress
+                        ? `Gerando imagem ${batchProgress.current} de ${batchProgress.total} com IA...`
+                        : `${pendingAiImagesCount} questão(ões) marcada(s) para ilustração por IA`}
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      As ilustrações são geradas sem texto interno e salvas localmente no servidor para uso em sala.
+                    </p>
+                  </div>
+                </div>
 
-                  {/* 1. MÚLTIPLA ESCOLHA TRADICIONAL (1 CORRETA) */}
-                  {q.type === 'MULTIPLE_CHOICE' && (
-                    <div className="space-y-2 pt-1">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Digite as 4 alternativas e marque a única correta:
+                {isBatchGenerating ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelBatchRef.current = true;
+                    }}
+                    className="bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-500/40 text-xs font-bold px-4 py-2 rounded-xl transition-colors cursor-pointer shrink-0"
+                  >
+                    Cancelar Lote
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleGenerateBatchAiImages}
+                    className="bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-black px-4 py-2.5 rounded-xl flex items-center gap-2 shadow-md shadow-purple-600/30 transition-all active:scale-95 cursor-pointer shrink-0"
+                  >
+                    <Wand2 className="w-4 h-4 text-amber-300" />
+                    <span>Gerar Imagens com IA ({pendingAiImagesCount} pendentes)</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-6 pt-2">
+              {questions.map((q, qIdx) => {
+                const isGeneratingThis = Boolean(generatingMap[q.id]);
+
+                return (
+                  <div
+                    key={q.id}
+                    className="p-5 bg-slate-950/80 border border-slate-800 rounded-3xl space-y-4 shadow-lg hover:border-slate-700 transition-colors"
+                  >
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-slate-800/80 pb-3 gap-3">
+                      <span className="text-xs font-black uppercase text-purple-400 tracking-wider flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-amber-400" />
+                        <span>Questão {qIdx + 1} de {questions.length}</span>
                       </span>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div className="p-2.5 bg-red-950/40 border border-red-900/60 rounded-xl flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-md bg-red-600 flex items-center justify-center font-black text-[10px] text-white">▲</span>
-                          <input
-                            required
-                            placeholder="Alternativa Vermelha"
-                            value={q.options[0]?.text || ''}
-                            onChange={(e) => handleUpdateOptionText(qIdx, 0, e.target.value)}
-                            className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
-                          />
-                          <input
-                            type="radio"
-                            name={`correct_${qIdx}`}
-                            checked={q.options[0]?.isCorrect}
-                            onChange={() => handleSetCorrectOption(qIdx, 0)}
-                            className="w-4 h-4 accent-red-500 cursor-pointer"
-                          />
+
+                      <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-end flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-xs font-bold text-slate-400">Tipo:</label>
+                          <select
+                            value={q.type}
+                            onChange={(e) => handleUpdateQuestion(qIdx, 'type', e.target.value as QuestionType)}
+                            className="bg-slate-900 border border-purple-500/40 text-purple-300 text-xs px-2.5 py-1.5 rounded-xl font-bold focus:outline-none cursor-pointer"
+                          >
+                            <option value="MULTIPLE_CHOICE">▲ 4 Alternativas Coloridas (1 Correta)</option>
+                            <option value="MULTI_SELECT">☑ Múltipla Escolha (Várias Corretas)</option>
+                            <option value="MATCHING">⇄ Associação de Colunas / Pares</option>
+                            <option value="TRUE_FALSE">✓/✗ Verdadeiro ou Falso</option>
+                            <option value="FAST_ANSWER">✎ Resposta Curta</option>
+                            <option value="SLIDER">⎚ Slider Numérico</option>
+                            <option value="PUZZLE">🧩 Puzzle / Ordenação</option>
+                          </select>
                         </div>
 
-                        <div className="p-2.5 bg-blue-950/40 border border-blue-900/60 rounded-xl flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-md bg-blue-600 flex items-center justify-center font-black text-[10px] text-white">◆</span>
-                          <input
-                            required
-                            placeholder="Alternativa Azul"
-                            value={q.options[1]?.text || ''}
-                            onChange={(e) => handleUpdateOptionText(qIdx, 1, e.target.value)}
-                            className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
-                          />
-                          <input
-                            type="radio"
-                            name={`correct_${qIdx}`}
-                            checked={q.options[1]?.isCorrect}
-                            onChange={() => handleSetCorrectOption(qIdx, 1)}
-                            className="w-4 h-4 accent-blue-500 cursor-pointer"
-                          />
+                        <div className="flex items-center gap-1.5">
+                          <label className="text-xs text-slate-400">Tempo:</label>
+                          <select
+                            value={q.timeLimitSeconds}
+                            onChange={(e) => handleUpdateQuestion(qIdx, 'timeLimitSeconds', Number(e.target.value))}
+                            className="bg-slate-900 border border-slate-700 text-white text-xs px-2 py-1 rounded-lg focus:outline-none cursor-pointer"
+                          >
+                            <option value={10}>10s</option>
+                            <option value={20}>20s</option>
+                            <option value={30}>30s</option>
+                            <option value={45}>45s</option>
+                            <option value={60}>60s</option>
+                            <option value={90}>90s</option>
+                            <option value={120}>2 min</option>
+                            <option value={300}>5 min</option>
+                          </select>
                         </div>
 
-                        <div className="p-2.5 bg-amber-950/40 border border-amber-900/60 rounded-xl flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-md bg-amber-500 flex items-center justify-center font-black text-[10px] text-slate-950">●</span>
-                          <input
-                            required
-                            placeholder="Alternativa Amarela"
-                            value={q.options[2]?.text || ''}
-                            onChange={(e) => handleUpdateOptionText(qIdx, 2, e.target.value)}
-                            className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
-                          />
-                          <input
-                            type="radio"
-                            name={`correct_${qIdx}`}
-                            checked={q.options[2]?.isCorrect}
-                            onChange={() => handleSetCorrectOption(qIdx, 2)}
-                            className="w-4 h-4 accent-amber-500 cursor-pointer"
-                          />
-                        </div>
-
-                        <div className="p-2.5 bg-emerald-950/40 border border-emerald-900/60 rounded-xl flex items-center gap-2">
-                          <span className="w-5 h-5 rounded-md bg-emerald-600 flex items-center justify-center font-black text-[10px] text-white">■</span>
-                          <input
-                            required
-                            placeholder="Alternativa Verde"
-                            value={q.options[3]?.text || ''}
-                            onChange={(e) => handleUpdateOptionText(qIdx, 3, e.target.value)}
-                            className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
-                          />
-                          <input
-                            type="radio"
-                            name={`correct_${qIdx}`}
-                            checked={q.options[3]?.isCorrect}
-                            onChange={() => handleSetCorrectOption(qIdx, 3)}
-                            className="w-4 h-4 accent-emerald-500 cursor-pointer"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 2. MULTI_SELECT (MÚLTIPLA ESCOLHA COM CHECKBOXES) */}
-                  {q.type === 'MULTI_SELECT' && (
-                    <div className="space-y-2 pt-1 animate-fade-in">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-1">
-                          <CheckSquare className="w-3.5 h-3.5" />
-                          <span>Marque TODAS as alternativas corretas (Checkboxes):</span>
-                        </span>
-                        <span className="text-[10px] text-slate-400">
-                          {q.options.filter((o) => o.isCorrect).length} selecionada(s) como correta(s)
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {q.options.map((opt, oIdx) => {
-                          const symbols = ['▲', '◆', '●', '■'];
-                          const colors = [
-                            'bg-red-950/40 border-red-900/60 text-red-500',
-                            'bg-blue-950/40 border-blue-900/60 text-blue-500',
-                            'bg-amber-950/40 border-amber-900/60 text-amber-500',
-                            'bg-emerald-950/40 border-emerald-900/60 text-emerald-500',
-                          ];
-                          const bgIcons = ['bg-red-600', 'bg-blue-600', 'bg-amber-500', 'bg-emerald-600'];
-
-                          return (
-                            <div
-                              key={oIdx}
-                              className={`p-2.5 rounded-xl border flex items-center gap-2 transition-all ${
-                                opt.isCorrect ? 'ring-2 ring-indigo-500/60 border-indigo-500' : ''
-                              } ${colors[oIdx % 4]}`}
-                            >
-                              <span className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] text-white shrink-0 ${bgIcons[oIdx % 4]}`}>
-                                {symbols[oIdx % 4]}
-                              </span>
-                              <input
-                                required
-                                placeholder={`Opção ${oIdx + 1}`}
-                                value={opt.text}
-                                onChange={(e) => handleUpdateOptionText(qIdx, oIdx, e.target.value)}
-                                className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
-                              />
-                              <label className="flex items-center gap-1 shrink-0 cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(opt.isCorrect)}
-                                  onChange={() => handleToggleMultiSelectOption(qIdx, oIdx)}
-                                  className="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
-                                />
-                                <span className="text-[10px] font-bold text-slate-300">Correta</span>
-                              </label>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 3. MATCHING (ASSOCIAÇÃO DE COLUNAS / PARES) */}
-                  {q.type === 'MATCHING' && (
-                    <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3 animate-fade-in">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
-                          <ArrowRightLeft className="w-3.5 h-3.5" />
-                          <span>Defina os Pares Correspondentes (Coluna Esquerda ⇄ Coluna Direita):</span>
-                        </span>
                         <button
                           type="button"
-                          onClick={() => handleAddMatchingPair(qIdx)}
-                          className="text-[11px] bg-teal-600/20 hover:bg-teal-600/30 text-teal-300 border border-teal-500/30 px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                          onClick={() => handleSaveToPersonalBank(q)}
+                          className="text-slate-500 hover:text-amber-400 p-1.5 rounded-lg transition-colors cursor-pointer"
+                          title="Salvar esta questão no meu Acervo Pessoal"
                         >
-                          <Plus className="w-3 h-3" /> Adicionar Par
+                          <BookmarkPlus className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveQuestion(qIdx)}
+                          className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg transition-colors cursor-pointer"
+                          title="Remover item"
+                        >
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
+                    </div>
 
-                      <div className="space-y-2.5">
-                        {q.matchingPairs.map((pair, pIdx) => (
-                          <div
-                            key={pair.id || pIdx}
-                            className="grid grid-cols-1 sm:grid-cols-11 gap-2 items-center bg-slate-950 p-2.5 rounded-xl border border-slate-800"
-                          >
-                            <div className="sm:col-span-5">
-                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
-                                Termo / Elemento {pIdx + 1} (Coluna A)
-                              </label>
-                              <input
-                                required
-                                placeholder="Ex: NR-12 ou Tacômetro"
-                                value={pair.left}
-                                onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'left', e.target.value)}
-                                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-bold focus:outline-none"
-                              />
-                            </div>
+                    <input
+                      required
+                      placeholder={`Enunciado da Questão ${qIdx + 1}...`}
+                      value={q.title}
+                      onChange={(e) => handleUpdateQuestion(qIdx, 'title', e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-800 focus:border-purple-500 p-3 rounded-xl text-white text-sm font-semibold focus:outline-none"
+                    />
 
-                            <div className="sm:col-span-1 flex justify-center py-1 sm:py-0">
-                              <span className="w-6 h-6 rounded-full bg-teal-500/10 text-teal-400 flex items-center justify-center font-bold text-xs">
-                                ⇄
-                              </span>
-                            </div>
+                    {/* IMAGEM COM PREVIEW, UPLOAD MANUAL E GERAÇÃO POR IA */}
+                    <div className="p-3 bg-slate-900/60 border border-slate-800 border-dashed rounded-2xl space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <div className="flex items-center gap-2">
+                            <ImageIcon className="w-4 h-4 text-purple-400" />
+                            <span className="text-xs text-slate-300 font-medium">
+                              Foto / Esquema ilustrativo (opcional)
+                            </span>
+                          </div>
 
-                            <div className="sm:col-span-4">
-                              <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
-                                Definição / Significado (Coluna B)
-                              </label>
-                              <input
-                                required
-                                placeholder="Ex: Segurança em Máquinas ou Mede RPM"
-                                value={pair.right}
-                                onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'right', e.target.value)}
-                                className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-medium focus:outline-none"
-                              />
-                            </div>
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-purple-300 bg-purple-500/10 border border-purple-500/30 px-2.5 py-1 rounded-lg cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(q.needsImage)}
+                              onChange={(e) => handleUpdateQuestion(qIdx, 'needsImage', e.target.checked)}
+                              className="w-3.5 h-3.5 accent-purple-500 cursor-pointer"
+                            />
+                            <span>Ilustrar com IA</span>
+                          </label>
+                        </div>
 
-                            <div className="sm:col-span-1 flex justify-end">
+                        <div className="flex items-center gap-2 flex-wrap justify-end">
+                          {q.imageUrl ? (
+                            <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleRemoveMatchingPair(qIdx, pIdx)}
-                                className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer"
-                                title="Remover par"
+                                disabled={isGeneratingThis || isBatchGenerating}
+                                onClick={() => handleGenerateSingleAiImage(q.id)}
+                                className="bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                title="Gerar uma nova variação desta imagem com IA"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                {isGeneratingThis ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                )}
+                                <span>{isGeneratingThis ? 'Gerando...' : 'Regenerar IA'}</span>
                               </button>
+
+                              <div className="relative">
+                                <img
+                                  src={formatImageUrl(q.imageUrl)}
+                                  alt="Preview da Questão"
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).style.display = 'none';
+                                  }}
+                                  className="h-14 w-24 object-contain rounded-lg border border-slate-700 bg-slate-950 p-1 shadow-md"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateQuestion(qIdx, 'imageUrl', '')}
+                                  className="absolute -top-1.5 -right-1.5 bg-red-600 hover:bg-red-500 text-white p-0.5 rounded-full cursor-pointer shadow-md transition-colors"
+                                  title="Remover imagem"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        ))}
-                      </div>
-                      <p className="text-[10px] text-slate-400 italic">
-                        * Na tela do aluno, a coluna da direita aparecerá embaralhada para que ele faça a correspondência tátil.
-                      </p>
-                    </div>
-                  )}
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isGeneratingThis || isBatchGenerating}
+                                onClick={() => handleGenerateSingleAiImage(q.id)}
+                                className="bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 text-[11px] font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                                title="Gerar imagem didática automaticamente com IA (sem texto interno)"
+                              >
+                                {isGeneratingThis ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-300" />
+                                ) : (
+                                  <Wand2 className="w-3.5 h-3.5 text-amber-300" />
+                                )}
+                                <span>{isGeneratingThis ? 'Gerando...' : 'Gerar com IA'}</span>
+                              </button>
 
-                  {/* 4. VERDADEIRO OU FALSO */}
-                  {q.type === 'TRUE_FALSE' && (
-                    <div className="space-y-2 pt-1">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div
-                          onClick={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 1)}
-                          className={`p-3.5 rounded-2xl border flex items-center justify-between cursor-pointer transition-all bg-blue-950/40 ${
-                            q.tfCorrectIndex === 1 ? 'border-blue-400 ring-2 ring-blue-500/40' : 'border-blue-900/60'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <Check className="w-5 h-5 text-blue-400" />
-                            <span className="text-sm font-black text-white">VERDADEIRO</span>
-                          </div>
-                          <input
-                            type="radio"
-                            name={`tf_correct_${qIdx}`}
-                            checked={q.tfCorrectIndex === 1}
-                            onChange={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 1)}
-                            className="w-4 h-4 accent-blue-500"
-                          />
-                        </div>
-
-                        <div
-                          onClick={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 0)}
-                          className={`p-3.5 rounded-2xl border flex items-center justify-between cursor-pointer transition-all bg-red-950/40 ${
-                            q.tfCorrectIndex === 0 ? 'border-red-400 ring-2 ring-red-500/40' : 'border-red-900/60'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <XIcon className="w-5 h-5 text-red-400" />
-                            <span className="text-sm font-black text-white">FALSO</span>
-                          </div>
-                          <input
-                            type="radio"
-                            name={`tf_correct_${qIdx}`}
-                            checked={q.tfCorrectIndex === 0}
-                            onChange={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 0)}
-                            className="w-4 h-4 accent-red-500"
-                          />
+                              <label className="cursor-pointer bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors">
+                                <span>Anexar Imagem</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  onChange={(e) => handleImageUpload(qIdx, e)}
+                                  className="hidden"
+                                />
+                              </label>
+                            </>
+                          )}
                         </div>
                       </div>
-                    </div>
-                  )}
 
-                  {/* 5. RESPOSTA CURTA */}
-                  {q.type === 'FAST_ANSWER' && (
-                    <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400">Resposta Principal *</label>
-                          <input
-                            required
-                            placeholder="Ex: Walkaround"
-                            value={q.shortAnswerKeywords[0] || ''}
-                            onChange={(e) => handleUpdateShortKeyword(qIdx, 0, e.target.value)}
-                            className="w-full mt-1 bg-slate-950 border border-purple-600/50 p-2.5 rounded-xl text-white text-xs font-bold focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400">Sinônimo 2</label>
-                          <input
-                            placeholder="Ex: Inspeção Visual"
-                            value={q.shortAnswerKeywords[1] || ''}
-                            onChange={(e) => handleUpdateShortKeyword(qIdx, 1, e.target.value)}
-                            className="w-full mt-1 bg-slate-950 border border-slate-700 p-2.5 rounded-xl text-white text-xs font-medium focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400">Sinônimo 3</label>
-                          <input
-                            placeholder="Ex: Inspecao 360"
-                            value={q.shortAnswerKeywords[2] || ''}
-                            onChange={(e) => handleUpdateShortKeyword(qIdx, 2, e.target.value)}
-                            className="w-full mt-1 bg-slate-950 border border-slate-700 p-2.5 rounded-xl text-white text-xs font-medium focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 6. SLIDER NUMÉRICO */}
-                  {q.type === 'SLIDER' && (
-                    <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase">Mínimo</label>
-                          <input
-                            type="number"
-                            value={q.sliderConfig.min}
-                            onChange={(e) => handleUpdateSliderConfig(qIdx, 'min', Number(e.target.value))}
-                            className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase">Máximo</label>
-                          <input
-                            type="number"
-                            value={q.sliderConfig.max}
-                            onChange={(e) => handleUpdateSliderConfig(qIdx, 'max', Number(e.target.value))}
-                            className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase">Unidade</label>
+                      {/* Campo editável do prompt visual da IA (exibido quando marcado ou já preenchido) */}
+                      {(q.needsImage || q.imagePrompt) && (
+                        <div className="pt-1">
                           <input
                             type="text"
-                            placeholder="bar, ton, °C"
-                            value={q.sliderConfig.unit}
-                            onChange={(e) => handleUpdateSliderConfig(qIdx, 'unit', e.target.value)}
-                            className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs uppercase"
+                            placeholder="Descrição visual em inglês para a IA (opcional — se vazio, usa o enunciado)..."
+                            value={q.imagePrompt || ''}
+                            onChange={(e) => handleUpdateQuestion(qIdx, 'imagePrompt', e.target.value)}
+                            className="w-full bg-slate-950/90 border border-slate-800 focus:border-purple-500/70 px-3 py-1.5 rounded-xl text-[11px] text-slate-300 placeholder:text-slate-500 focus:outline-none"
                           />
                         </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-amber-400 uppercase">Alvo *</label>
-                          <input
-                            type="number"
-                            value={q.sliderConfig.target}
-                            onChange={(e) => handleUpdateSliderConfig(qIdx, 'target', Number(e.target.value))}
-                            className="w-full mt-1 bg-slate-950 border border-amber-500/70 p-2 rounded-xl text-white text-xs font-mono font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[10px] font-bold text-slate-400 uppercase">Tolerância (±)</label>
-                          <input
-                            type="number"
-                            value={q.sliderConfig.tolerance}
-                            onChange={(e) => handleUpdateSliderConfig(qIdx, 'tolerance', Number(e.target.value))}
-                            className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
-                          />
-                        </div>
-                      </div>
+                      )}
                     </div>
-                  )}
 
-                  {/* 7. PUZZLE / ORDENAÇÃO */}
-                  {q.type === 'PUZZLE' && (
-                    <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {[0, 1, 2, 3].map((stepIdx) => (
-                          <div key={stepIdx} className="p-2.5 bg-slate-950 border border-slate-700 rounded-xl flex items-center gap-2">
-                            <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
-                              {stepIdx + 1}º
-                            </span>
+                    {/* 1. MÚLTIPLA ESCOLHA TRADICIONAL (1 CORRETA) */}
+                    {q.type === 'MULTIPLE_CHOICE' && (
+                      <div className="space-y-2 pt-1">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                          Digite as 4 alternativas e marque a única correta:
+                        </span>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div className="p-2.5 bg-red-950/40 border border-red-900/60 rounded-xl flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-md bg-red-600 flex items-center justify-center font-black text-[10px] text-white">▲</span>
                             <input
                               required
-                              placeholder={`${stepIdx + 1}ª Etapa...`}
-                              value={q.options[stepIdx]?.text || ''}
-                              onChange={(e) => handleUpdateOptionText(qIdx, stepIdx, e.target.value)}
-                              className="w-full bg-transparent text-xs text-white focus:outline-none font-medium"
+                              placeholder="Alternativa Vermelha"
+                              value={q.options[0]?.text || ''}
+                              onChange={(e) => handleUpdateOptionText(qIdx, 0, e.target.value)}
+                              className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                            />
+                            <input
+                              type="radio"
+                              name={`correct_${qIdx}`}
+                              checked={q.options[0]?.isCorrect}
+                              onChange={() => handleSetCorrectOption(qIdx, 0)}
+                              className="w-4 h-4 accent-red-500 cursor-pointer"
                             />
                           </div>
-                        ))}
+
+                          <div className="p-2.5 bg-blue-950/40 border border-blue-900/60 rounded-xl flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-md bg-blue-600 flex items-center justify-center font-black text-[10px] text-white">◆</span>
+                            <input
+                              required
+                              placeholder="Alternativa Azul"
+                              value={q.options[1]?.text || ''}
+                              onChange={(e) => handleUpdateOptionText(qIdx, 1, e.target.value)}
+                              className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                            />
+                            <input
+                              type="radio"
+                              name={`correct_${qIdx}`}
+                              checked={q.options[1]?.isCorrect}
+                              onChange={() => handleSetCorrectOption(qIdx, 1)}
+                              className="w-4 h-4 accent-blue-500 cursor-pointer"
+                            />
+                          </div>
+
+                          <div className="p-2.5 bg-amber-950/40 border border-amber-900/60 rounded-xl flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-md bg-amber-500 flex items-center justify-center font-black text-[10px] text-slate-950">●</span>
+                            <input
+                              required
+                              placeholder="Alternativa Amarela"
+                              value={q.options[2]?.text || ''}
+                              onChange={(e) => handleUpdateOptionText(qIdx, 2, e.target.value)}
+                              className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                            />
+                            <input
+                              type="radio"
+                              name={`correct_${qIdx}`}
+                              checked={q.options[2]?.isCorrect}
+                              onChange={() => handleSetCorrectOption(qIdx, 2)}
+                              className="w-4 h-4 accent-amber-500 cursor-pointer"
+                            />
+                          </div>
+
+                          <div className="p-2.5 bg-emerald-950/40 border border-emerald-900/60 rounded-xl flex items-center gap-2">
+                            <span className="w-5 h-5 rounded-md bg-emerald-600 flex items-center justify-center font-black text-[10px] text-white">■</span>
+                            <input
+                              required
+                              placeholder="Alternativa Verde"
+                              value={q.options[3]?.text || ''}
+                              onChange={(e) => handleUpdateOptionText(qIdx, 3, e.target.value)}
+                              className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                            />
+                            <input
+                              type="radio"
+                              name={`correct_${qIdx}`}
+                              checked={q.options[3]?.isCorrect}
+                              onChange={() => handleSetCorrectOption(qIdx, 3)}
+                              className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                            />
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              ))}
+                    )}
+
+                    {/* 2. MULTI_SELECT (MÚLTIPLA ESCOLHA COM CHECKBOXES) */}
+                    {q.type === 'MULTI_SELECT' && (
+                      <div className="space-y-2 pt-1 animate-fade-in">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-1">
+                            <CheckSquare className="w-3.5 h-3.5" />
+                            <span>Marque TODAS as alternativas corretas (Checkboxes):</span>
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {q.options.filter((o) => o.isCorrect).length} selecionada(s) como correta(s)
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {q.options.map((opt, oIdx) => {
+                            const symbols = ['▲', '◆', '●', '■'];
+                            const colors = [
+                              'bg-red-950/40 border-red-900/60 text-red-500',
+                              'bg-blue-950/40 border-blue-900/60 text-blue-500',
+                              'bg-amber-950/40 border-amber-900/60 text-amber-500',
+                              'bg-emerald-950/40 border-emerald-900/60 text-emerald-500',
+                            ];
+                            const bgIcons = ['bg-red-600', 'bg-blue-600', 'bg-amber-500', 'bg-emerald-600'];
+
+                            return (
+                              <div
+                                key={oIdx}
+                                className={`p-2.5 rounded-xl border flex items-center gap-2 transition-all ${
+                                  opt.isCorrect ? 'ring-2 ring-indigo-500/60 border-indigo-500' : ''
+                                } ${colors[oIdx % 4]}`}
+                              >
+                                <span className={`w-5 h-5 rounded-md flex items-center justify-center font-black text-[10px] text-white shrink-0 ${bgIcons[oIdx % 4]}`}>
+                                  {symbols[oIdx % 4]}
+                                </span>
+                                <input
+                                  required
+                                  placeholder={`Opção ${oIdx + 1}`}
+                                  value={opt.text}
+                                  onChange={(e) => handleUpdateOptionText(qIdx, oIdx, e.target.value)}
+                                  className="w-full bg-transparent text-xs text-white focus:outline-none font-bold"
+                                />
+                                <label className="flex items-center gap-1 shrink-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(opt.isCorrect)}
+                                    onChange={() => handleToggleMultiSelectOption(qIdx, oIdx)}
+                                    className="w-4 h-4 rounded accent-indigo-500 cursor-pointer"
+                                  />
+                                  <span className="text-[10px] font-bold text-slate-300">Correta</span>
+                                </label>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. MATCHING (ASSOCIAÇÃO DE COLUNAS / PARES) */}
+                    {q.type === 'MATCHING' && (
+                      <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3 animate-fade-in">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
+                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                            <span>Defina os Pares Correspondentes (Coluna Esquerda ⇄ Coluna Direita):</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleAddMatchingPair(qIdx)}
+                            className="text-[11px] bg-teal-600/20 hover:bg-teal-600/30 text-teal-300 border border-teal-500/30 px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Plus className="w-3 h-3" /> Adicionar Par
+                          </button>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {q.matchingPairs.map((pair, pIdx) => (
+                            <div
+                              key={pair.id || pIdx}
+                              className="grid grid-cols-1 sm:grid-cols-11 gap-2 items-center bg-slate-950 p-2.5 rounded-xl border border-slate-800"
+                            >
+                              <div className="sm:col-span-5">
+                                <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
+                                  Termo / Elemento {pIdx + 1} (Coluna A)
+                                </label>
+                                <input
+                                  required
+                                  placeholder="Ex: NR-12 ou Tacômetro"
+                                  value={pair.left}
+                                  onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'left', e.target.value)}
+                                  className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-bold focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-1 flex justify-center py-1 sm:py-0">
+                                <span className="w-6 h-6 rounded-full bg-teal-500/10 text-teal-400 flex items-center justify-center font-bold text-xs">
+                                  ⇄
+                                </span>
+                              </div>
+
+                              <div className="sm:col-span-4">
+                                <label className="block text-[9px] font-bold text-slate-400 uppercase mb-0.5">
+                                  Definição / Significado (Coluna B)
+                                </label>
+                                <input
+                                  required
+                                  placeholder="Ex: Segurança em Máquinas ou Mede RPM"
+                                  value={pair.right}
+                                  onChange={(e) => handleUpdateMatchingPair(qIdx, pIdx, 'right', e.target.value)}
+                                  className="w-full bg-slate-900 border border-slate-700 focus:border-teal-500 p-2 rounded-lg text-xs text-white font-medium focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-1 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMatchingPair(qIdx, pIdx)}
+                                  className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-950/30 rounded-lg transition-colors cursor-pointer"
+                                  title="Remover par"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="text-[10px] text-slate-400 italic">
+                          * Na tela do aluno, a coluna da direita aparecerá embaralhada para que ele faça a correspondência tátil.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* 4. VERDADEIRO OU FALSO */}
+                    {q.type === 'TRUE_FALSE' && (
+                      <div className="space-y-2 pt-1">
+                        <div className="grid grid-cols-2 gap-3">
+                          <div
+                            onClick={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 1)}
+                            className={`p-3.5 rounded-2xl border flex items-center justify-between cursor-pointer transition-all bg-blue-950/40 ${
+                              q.tfCorrectIndex === 1 ? 'border-blue-400 ring-2 ring-blue-500/40' : 'border-blue-900/60'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <Check className="w-5 h-5 text-blue-400" />
+                              <span className="text-sm font-black text-white">VERDADEIRO</span>
+                            </div>
+                            <input
+                              type="radio"
+                              name={`tf_correct_${qIdx}`}
+                              checked={q.tfCorrectIndex === 1}
+                              onChange={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 1)}
+                              className="w-4 h-4 accent-blue-500"
+                            />
+                          </div>
+
+                          <div
+                            onClick={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 0)}
+                            className={`p-3.5 rounded-2xl border flex items-center justify-between cursor-pointer transition-all bg-red-950/40 ${
+                              q.tfCorrectIndex === 0 ? 'border-red-400 ring-2 ring-red-500/40' : 'border-red-900/60'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <XIcon className="w-5 h-5 text-red-400" />
+                              <span className="text-sm font-black text-white">FALSO</span>
+                            </div>
+                            <input
+                              type="radio"
+                              name={`tf_correct_${qIdx}`}
+                              checked={q.tfCorrectIndex === 0}
+                              onChange={() => handleUpdateQuestion(qIdx, 'tfCorrectIndex', 0)}
+                              className="w-4 h-4 accent-red-500"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 5. RESPOSTA CURTA */}
+                    {q.type === 'FAST_ANSWER' && (
+                      <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400">Resposta Principal *</label>
+                            <input
+                              required
+                              placeholder="Ex: Walkaround"
+                              value={q.shortAnswerKeywords[0] || ''}
+                              onChange={(e) => handleUpdateShortKeyword(qIdx, 0, e.target.value)}
+                              className="w-full mt-1 bg-slate-950 border border-purple-600/50 p-2.5 rounded-xl text-white text-xs font-bold focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400">Sinônimo 2</label>
+                            <input
+                              placeholder="Ex: Inspeção Visual"
+                              value={q.shortAnswerKeywords[1] || ''}
+                              onChange={(e) => handleUpdateShortKeyword(qIdx, 1, e.target.value)}
+                              className="w-full mt-1 bg-slate-950 border border-slate-700 p-2.5 rounded-xl text-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400">Sinônimo 3</label>
+                            <input
+                              placeholder="Ex: Inspecao 360"
+                              value={q.shortAnswerKeywords[2] || ''}
+                              onChange={(e) => handleUpdateShortKeyword(qIdx, 2, e.target.value)}
+                              className="w-full mt-1 bg-slate-950 border border-slate-700 p-2.5 rounded-xl text-white text-xs font-medium focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 6. SLIDER NUMÉRICO */}
+                    {q.type === 'SLIDER' && (
+                      <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Mínimo</label>
+                            <input
+                              type="number"
+                              value={q.sliderConfig.min}
+                              onChange={(e) => handleUpdateSliderConfig(qIdx, 'min', Number(e.target.value))}
+                              className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Máximo</label>
+                            <input
+                              type="number"
+                              value={q.sliderConfig.max}
+                              onChange={(e) => handleUpdateSliderConfig(qIdx, 'max', Number(e.target.value))}
+                              className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Unidade</label>
+                            <input
+                              type="text"
+                              placeholder="bar, ton, °C"
+                              value={q.sliderConfig.unit}
+                              onChange={(e) => handleUpdateSliderConfig(qIdx, 'unit', e.target.value)}
+                              className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs uppercase"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-amber-400 uppercase">Alvo *</label>
+                            <input
+                              type="number"
+                              value={q.sliderConfig.target}
+                              onChange={(e) => handleUpdateSliderConfig(qIdx, 'target', Number(e.target.value))}
+                              className="w-full mt-1 bg-slate-950 border border-amber-500/70 p-2 rounded-xl text-white text-xs font-mono font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-bold text-slate-400 uppercase">Tolerância (±)</label>
+                            <input
+                              type="number"
+                              value={q.sliderConfig.tolerance}
+                              onChange={(e) => handleUpdateSliderConfig(qIdx, 'tolerance', Number(e.target.value))}
+                              className="w-full mt-1 bg-slate-950 border border-slate-700 p-2 rounded-xl text-white text-xs font-mono font-bold"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 7. PUZZLE / ORDENAÇÃO */}
+                    {q.type === 'PUZZLE' && (
+                      <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-2xl space-y-3">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {[0, 1, 2, 3].map((stepIdx) => (
+                            <div key={stepIdx} className="p-2.5 bg-slate-950 border border-slate-700 rounded-xl flex items-center gap-2">
+                              <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                                {stepIdx + 1}º
+                              </span>
+                              <input
+                                required
+                                placeholder={`${stepIdx + 1}ª Etapa...`}
+                                value={q.options[stepIdx]?.text || ''}
+                                onChange={(e) => handleUpdateOptionText(qIdx, stepIdx, e.target.value)}
+                                className="w-full bg-transparent text-xs text-white focus:outline-none font-medium"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
@@ -1438,7 +1679,7 @@ export const QuizManager: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || isBatchGenerating}
                 className={
                   'flex-1 font-black py-3.5 rounded-2xl text-white shadow-lg transition-all cursor-pointer disabled:opacity-50 text-xs ' +
                   (editingQuizId
