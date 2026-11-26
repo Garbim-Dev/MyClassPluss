@@ -20,7 +20,7 @@ Para cada questão no array "questions", inclua sempre os campos "needsImage" (b
 2. Quando "needsImage" for true, escreva o "imagePrompt" em INGLÊS, descrevendo a cena técnica/educativa de forma clara e realista, SEM entregar a resposta correta desenhada na imagem.
 3. Todo "imagePrompt" preenchido DEVE terminar obrigatoriamente com: ", clean educational visual, no text, no labels, no letters, no numbers, no watermark".`;
 
-const QUIZ_PROMPT_TEMPLATE = `Atue como um especialista pedagógico em treinamento técnico e elabore um questionário em formato JSON estritamente compatível com o sistema MyClassPluss.
+const QUIZ_PROMPT_TEMPLATE = `Atue como um especialista pedagógico em treinamento técnico e elabore um questionário em formato JSON estritamente compatível com o sistema MyClassPluss; quando existirem arquivos em anexo, utilize-o(s) como base principal.
 
 Tema desejado: [DIGITE AQUI O SEU TEMA, EX: PROCEDIMENTOS DE OPERAÇÃO SEGURA E MANUTENÇÃO PREVENTIVA]
 Quantidade de questões: 7
@@ -126,15 +126,16 @@ Gere estritamente um único objeto JSON (sem textos explicativos ou comentários
   ]
 }`;
 
-const EXAM_PROMPT_TEMPLATE = `Atue como um especialista pedagógico em treinamento técnico e elabore uma AVALIAÇÃO FORMAL em formato JSON estritamente compatível com o sistema MyClassPluss.
+const EXAM_PROMPT_TEMPLATE = `Atue como um especialista pedagógico em treinamento técnico e elabore uma AVALIAÇÃO FORMAL em formato JSON estritamente compatível com o sistema MyClassPluss; quando existirem arquivos em anexo, utilize-o(s) como base principal.
 
 Tema desejado: [DIGITE AQUI O SEU TEMA, EX: OPERAÇÃO SEGURA DE EQUIPAMENTOS MÓVEIS]
 Quantidade de questões: 10
 Nota total (soma dos pesos "weight"): 10.0
+Todas as perguntas terão exatamente o mesmo peso, calculado por: 10.0 / quantidade de questões (ex.: para 10 questões, peso 1.0 cada; para 20 questões, peso 0.5 cada).
 
 ${IMAGE_RULES_BLOCK}
 
-Gere estritamente um único objeto JSON (sem textos explicativos ou comentários fora do bloco JSON), distribuindo os pesos ("weight") para que a soma seja 10.0 e incluindo "justification" (comentário técnico do gabarito) em cada questão:
+Gere estritamente um único objeto JSON (sem textos explicativos ou comentários fora do bloco JSON), atribuindo o mesmo peso ("weight") a todas as questões para que a soma seja 10.0 e incluindo "justification" (comentário técnico do gabarito) em cada questão:
 
 {
   "title": "Avaliação Oficial de Operação Segura e Manutenção",
@@ -145,7 +146,7 @@ Gere estritamente um único objeto JSON (sem textos explicativos ou comentários
     {
       "title": "Qual a primeira ação obrigatória antes de dar a partida no equipamento?",
       "type": "MULTIPLE_CHOICE",
-      "weight": 2.0,
+      "weight": 1.0,
       "justification": "A inspeção visual 360 graus (Walkaround) identifica vazamentos, avarias estruturais e obstáculos antes da energização da máquina.",
       "needsImage": true,
       "imagePrompt": "Realistic industrial photograph of a mining operator wearing full PPE performing a 360-degree visual pre-use walkaround inspection near a heavy wheel loader in daylight, clean educational visual, no text, no labels, no letters, no numbers, no watermark",
@@ -159,7 +160,7 @@ Gere estritamente um único objeto JSON (sem textos explicativos ou comentários
     {
       "title": "Quais destes itens são obrigatórios na inspeção diária de pré-uso? (Assinale todas as corretas)",
       "type": "MULTI_SELECT",
-      "weight": 2.0,
+      "weight": 1.0,
       "justification": "Níveis de fluidos, condição dos pneus/esteiras e teste de freios são checagens diárias essenciais de segurança operacional.",
       "needsImage": false,
       "imagePrompt": "",
@@ -173,7 +174,7 @@ Gere estritamente um único objeto JSON (sem textos explicativos ou comentários
     {
       "title": "Associe cada Norma Regulamentadora ao seu respectivo campo de aplicação:",
       "type": "MATCHING",
-      "weight": 2.0,
+      "weight": 1.0,
       "justification": "Cada NR estabelece requisitos mínimos específicos para transporte de materiais, máquinas, mineração e trabalho em altura.",
       "needsImage": false,
       "imagePrompt": "",
@@ -187,7 +188,7 @@ Gere estritamente um único objeto JSON (sem textos explicativos ou comentários
     {
       "title": "O uso de cinto de segurança é obrigatório durante toda a operação do equipamento.",
       "type": "TRUE_FALSE",
-      "weight": 2.0,
+      "weight": 1.0,
       "justification": "O cinto retém o operador na zona de proteção da cabine (ROPS) em caso de tombamento ou frenagem brusca.",
       "needsImage": true,
       "imagePrompt": "Close-up realistic photograph inside a heavy machinery operator cabin showing an operator properly wearing a safety seatbelt and helmet with hands on controls, bright lighting, clean educational visual, no text, no labels, no letters, no numbers, no watermark",
@@ -199,7 +200,7 @@ Gere estritamente um único objeto JSON (sem textos explicativos ou comentários
     {
       "title": "Ordene a sequência cronológica correta para partida e início seguro de manobra:",
       "type": "PUZZLE",
-      "weight": 2.0,
+      "weight": 1.0,
       "justification": "Seguir a ordem de inspeção, ergonomia, estabilização de pressões e aviso sonoro reduz riscos de incidentes na partida.",
       "needsImage": false,
       "imagePrompt": "",
@@ -339,8 +340,12 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
       }
 
       let flaggedImages = 0;
+      const isFormalExam = activityType === 'AVALIACAO' || parsed.type === 'AVALIACAO';
+      const equalWeight = isFormalExam
+        ? Number((10 / parsed.questions.length).toFixed(2))
+        : undefined;
 
-      // ⚡ Ajusta tempos e normaliza os metadados de imagem por IA (needsImage / imagePrompt)
+      // ⚡ Ajusta tempos, padroniza peso igual em avaliações e normaliza metadados de imagem IA
       parsed.questions = parsed.questions.map((q: any) => {
         const originalTime = Number(q.timeLimitSeconds) || 30;
         const adjustedTime = originalTime <= 45 ? originalTime + 30 : originalTime;
@@ -354,6 +359,7 @@ export const AiImportModal: React.FC<AiImportModalProps> = ({
 
         return {
           ...q,
+          ...(equalWeight !== undefined ? { weight: equalWeight } : {}),
           needsImage,
           imagePrompt: cleanImagePrompt,
           timeLimitSeconds: Math.max(adjustedTime, 50),
