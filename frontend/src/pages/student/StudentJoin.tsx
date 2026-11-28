@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { api } from '../../services/api';
 import { getSocket } from '../../services/socket';
+import { formatPersonName } from '../../utils/formatters';
 import { FormalExamView } from './FormalExamView';
 import { StudentLibrary } from './StudentLibrary';
 import {
@@ -41,12 +42,6 @@ interface QuestionOptionItem {
   color?: string;
   isCorrect?: boolean;
   originalIndex?: number;
-}
-
-interface MatchingPairItem {
-  id: string;
-  left: string;
-  right: string;
 }
 
 interface QuestionData {
@@ -164,17 +159,27 @@ export const StudentJoin: React.FC = () => {
 
   // 2. Extração do Código visível
   const [classCodeInput, setClassCodeInput] = useState<string>(() => {
-    const codeParam = searchParams.get('code') || searchParams.get('pin') || searchParams.get('pinCode') || searchParams.get('classCode');
+    const codeParam =
+      searchParams.get('code') ||
+      searchParams.get('pin') ||
+      searchParams.get('pinCode') ||
+      searchParams.get('classCode');
     return codeParam ? decodeURIComponent(codeParam).trim().toUpperCase() : '';
   });
 
   const [isLockedByQr, setIsLockedByQr] = useState<boolean>(() => {
-    const rawCode = searchParams.get('code') || searchParams.get('pin') || searchParams.get('pinCode') || searchParams.get('classCode');
+    const rawCode =
+      searchParams.get('code') ||
+      searchParams.get('pin') ||
+      searchParams.get('pinCode') ||
+      searchParams.get('classCode');
     return Boolean(rawCode && rawCode.trim().length > 0);
   });
 
-  // Campos de identificação do aluno
-  const [name, setName] = useState(() => localStorage.getItem('@MyClassPluss:studentName') || '');
+  // Campos de identificação do aluno (já formatados ao carregar)
+  const [name, setName] = useState(() =>
+    formatPersonName(localStorage.getItem('@MyClassPluss:studentName') || ''),
+  );
   const [nickname, setNickname] = useState('');
 
   // Identificador canônico rígido
@@ -184,8 +189,12 @@ export const StudentJoin: React.FC = () => {
   });
 
   const [document, setDocument] = useState(() => {
-    const saved = localStorage.getItem('@MyClassPluss:studentDocument') || localStorage.getItem(SAVED_DOC_KEY) || '';
-    return saved;
+    const saved =
+      localStorage.getItem('@MyClassPluss:studentDocument') ||
+      localStorage.getItem(SAVED_DOC_KEY) ||
+      '';
+    const savedType = localStorage.getItem(SAVED_DOC_TYPE_KEY) as DocumentType;
+    return savedType === 'REGISTRATION' ? saved.toUpperCase() : formatCpfMask(saved);
   });
 
   const [studentUser, setStudentUser] = useState(() => {
@@ -194,10 +203,13 @@ export const StudentJoin: React.FC = () => {
       try {
         const parsed = JSON.parse(local);
         if (parsed && (parsed.id || parsed.userId)) {
+          const formattedName = formatPersonName(parsed.name || parsed.userName) || 'Aluno';
+          const formattedNick =
+            formatPersonName(parsed.nickname) || formattedName.split(' ')[0] || 'Aluno';
           return {
             id: parsed.id || parsed.userId,
-            name: parsed.name || parsed.userName || 'Aluno',
-            nickname: parsed.nickname || parsed.name || parsed.userName || 'Aluno',
+            name: formattedName,
+            nickname: formattedNick,
             document: parsed.document || parsed.email || '',
             documentType: parsed.documentType || 'CPF',
           };
@@ -208,10 +220,13 @@ export const StudentJoin: React.FC = () => {
     if (saved) {
       try {
         const pSaved = JSON.parse(saved);
+        const formattedName = formatPersonName(pSaved.name || pSaved.userName) || 'Aluno';
+        const formattedNick =
+          formatPersonName(pSaved.nickname) || formattedName.split(' ')[0] || 'Aluno';
         return {
           id: pSaved.id || pSaved.userId,
-          name: pSaved.name || pSaved.userName || 'Aluno',
-          nickname: pSaved.nickname || pSaved.name || 'Aluno',
+          name: formattedName,
+          nickname: formattedNick,
           document: pSaved.document || pSaved.email || '',
           documentType: pSaved.documentType || 'CPF',
         };
@@ -335,15 +350,20 @@ export const StudentJoin: React.FC = () => {
     let rawPairs: any[] = [];
     if (currentQuestion.matchingPairs) {
       try {
-        rawPairs = typeof currentQuestion.matchingPairs === 'string'
-          ? JSON.parse(currentQuestion.matchingPairs)
-          : currentQuestion.matchingPairs;
+        rawPairs =
+          typeof currentQuestion.matchingPairs === 'string'
+            ? JSON.parse(currentQuestion.matchingPairs)
+            : currentQuestion.matchingPairs;
       } catch (e) {
         rawPairs = [];
       }
     }
 
-    if ((!rawPairs || rawPairs.length === 0) && currentQuestion.options && currentQuestion.options.length > 0) {
+    if (
+      (!rawPairs || rawPairs.length === 0) &&
+      currentQuestion.options &&
+      currentQuestion.options.length > 0
+    ) {
       rawPairs = currentQuestion.options.map((opt: any, idx: number) => {
         if (opt.left && opt.right) {
           return { id: String(opt.id || idx + 1), left: opt.left, right: opt.right };
@@ -419,10 +439,12 @@ export const StudentJoin: React.FC = () => {
     };
 
     const handleRoomStatus = (data: any) => {
-      const matchRoom = data.roomKey === activeRoomKey || data.classId === classId || data.pinCode === pinCode;
+      const matchRoom =
+        data.roomKey === activeRoomKey || data.classId === classId || data.pinCode === pinCode;
       if (matchRoom && studentUser) {
         const me = data.students?.find(
-          (s: any) => s.studentSessionId === studentSessionId || s.userId === String(studentUser.id)
+          (s: any) =>
+            s.studentSessionId === studentSessionId || s.userId === String(studentUser.id),
         );
         if (me && me.teamName) {
           const teamData = { id: me.teamId, name: me.teamName, color: me.teamColor };
@@ -460,15 +482,18 @@ export const StudentJoin: React.FC = () => {
       });
 
       if (!questionsList || questionsList.length === 0) {
-        api.get(`/quizzes/${data.quizId || data.id}`).then((res) => {
-          if (res.data?.questions && res.data.questions.length > 0) {
-            setCurrentQuestion((prev: any) => ({
-              ...prev,
-              questions: res.data.questions,
-              totalQuestions: res.data.questions.length,
-            }));
-          }
-        }).catch(() => {});
+        api
+          .get(`/quizzes/${data.quizId || data.id}`)
+          .then((res) => {
+            if (res.data?.questions && res.data.questions.length > 0) {
+              setCurrentQuestion((prev: any) => ({
+                ...prev,
+                questions: res.data.questions,
+                totalQuestions: res.data.questions.length,
+              }));
+            }
+          })
+          .catch(() => {});
       }
     };
 
@@ -484,7 +509,7 @@ export const StudentJoin: React.FC = () => {
 
       const quizKey = data.quizId || 'current_quiz';
       const answeredKey = `@MyClassPluss:answered_${quizKey}_${data.questionIndex}`;
-      
+
       try {
         localStorage.removeItem(answeredKey);
       } catch (e) {}
@@ -567,14 +592,18 @@ export const StudentJoin: React.FC = () => {
         if (resolvedPairs.length > 0) {
           applyPairs(resolvedPairs);
         } else if (data.quizId) {
-          api.get(`/quizzes/${data.quizId}`).then((res) => {
-            const qFromApi = res.data?.questions?.[data.questionIndex] || 
-                             res.data?.questions?.find((item: any) => item.id === data.questionId);
-            if (qFromApi) {
-              const apiPairs = parsePairs(qFromApi.matchingPairs);
-              applyPairs(apiPairs);
-            }
-          }).catch(() => {});
+          api
+            .get(`/quizzes/${data.quizId}`)
+            .then((res) => {
+              const qFromApi =
+                res.data?.questions?.[data.questionIndex] ||
+                res.data?.questions?.find((item: any) => item.id === data.questionId);
+              if (qFromApi) {
+                const apiPairs = parsePairs(qFromApi.matchingPairs);
+                applyPairs(apiPairs);
+              }
+            })
+            .catch(() => {});
         }
       } else {
         setMatchingLeftItems([]);
@@ -588,7 +617,8 @@ export const StudentJoin: React.FC = () => {
 
       if (results.leaderboard && studentUser) {
         const me = results.leaderboard.find(
-          (s: any) => s.studentSessionId === studentSessionId || s.userId === String(studentUser.id)
+          (s: any) =>
+            s.studentSessionId === studentSessionId || s.userId === String(studentUser.id),
         );
         if (me) {
           setMyRankInfo(me);
@@ -601,6 +631,8 @@ export const StudentJoin: React.FC = () => {
       }
     };
 
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', handleDisconnect);
     socket.on('join_error', handleJoinError);
     socket.on('room_status', handleRoomStatus);
     socket.on('formal_exam_launched', handleFormalExamStarted);
@@ -629,6 +661,7 @@ export const StudentJoin: React.FC = () => {
   }, [currentQuestion, roundFinished, countdown]);
 
   const handleDocumentChange = (val: string) => {
+    if (error) setError('');
     if (docType === 'CPF') {
       setDocument(formatCpfMask(val));
     } else {
@@ -645,11 +678,16 @@ export const StudentJoin: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+
     setError('');
 
     const cleanInputCode = classCodeInput.trim().toUpperCase();
-    const cleanFullName = name.trim().replace(/\s+/g, ' ');
-    const cleanNick = (nickname.trim() || cleanFullName.split(' ')[0] || 'Aluno').trim();
+    const cleanFullName = formatPersonName(name);
+    const cleanNick = formatPersonName(nickname) || cleanFullName.split(' ')[0] || 'Aluno';
+
+    setName(cleanFullName);
+    setNickname(cleanNick);
 
     if (!cleanInputCode) {
       setError('Por favor, informe o PIN da atividade ou o Código da Turma.');
@@ -670,7 +708,7 @@ export const StudentJoin: React.FC = () => {
       }
       canonicalDoc = cleanCpfDigits;
     } else {
-      const cleanRegistration = document.trim().toUpperCase();
+      const cleanRegistration = document.trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
       if (!cleanRegistration || cleanRegistration.length < 3) {
         setError('Por favor, informe uma Matrícula Funcional válida (mínimo de 3 caracteres).');
         return;
@@ -681,7 +719,7 @@ export const StudentJoin: React.FC = () => {
     setLoading(true);
 
     try {
-      let resolvedClassId = classId;
+      const resolvedClassId = classId;
       let resolvedPin = pinCode;
 
       if (/^\d{6}$/.test(cleanInputCode)) {
@@ -691,41 +729,53 @@ export const StudentJoin: React.FC = () => {
 
       const emailIdent = `${canonicalDoc.toLowerCase()}@aluno.myclasspluss.com`;
 
-      const res = await api.post('/auth/student-join', {
-        name: cleanFullName,
-        nickname: cleanNick,
-        email: emailIdent,
-        document: canonicalDoc,
-        documentType: docType,
-        cpf: docType === 'CPF' ? canonicalDoc : undefined,
-        registration: docType === 'REGISTRATION' ? canonicalDoc : undefined,
-        password: 'student_access_pwd',
-        classId: resolvedClassId || undefined,
-        pinCode: resolvedPin || undefined,
-        isNewStudent: true,
-      }).catch(async () => {
-        return {
-          data: {
-            token: 'guest_token_' + Date.now(),
-            user: {
-              id: canonicalDoc,
-              name: cleanFullName,
-              nickname: cleanNick,
-              document: canonicalDoc,
-              documentType: docType,
-            }
+      const res = await api
+        .post('/auth/student-join', {
+          name: cleanFullName,
+          nickname: cleanNick,
+          email: emailIdent,
+          document: canonicalDoc,
+          documentType: docType,
+          cpf: docType === 'CPF' ? canonicalDoc : undefined,
+          registration: docType === 'REGISTRATION' ? canonicalDoc : undefined,
+          password: 'student_access_pwd',
+          classId: resolvedClassId || undefined,
+          pinCode: resolvedPin || undefined,
+          isNewStudent: true,
+        })
+        .catch((apiErr: any) => {
+          // Não mascara erros de validação/conflito (400, 401, 409) vindos do backend
+          const status = apiErr?.response?.status;
+          if (status && status >= 400 && status < 500) {
+            throw apiErr;
           }
-        };
-      });
+
+          return {
+            data: {
+              token: 'guest_token_' + Date.now(),
+              user: {
+                id: canonicalDoc,
+                name: cleanFullName,
+                nickname: cleanNick,
+                document: canonicalDoc,
+                documentType: docType,
+              },
+            },
+          };
+        });
 
       if (res.data?.token) {
         localStorage.setItem('@MyClassPluss:token', res.data.token);
       }
 
+      const resolvedName = formatPersonName(res.data?.user?.name) || cleanFullName;
+      const resolvedNick =
+        formatPersonName(res.data?.user?.nickname) || cleanNick || resolvedName.split(' ')[0];
+
       const generatedUser = {
         id: String(res.data?.user?.id || canonicalDoc),
-        name: cleanFullName,
-        nickname: cleanNick,
+        name: resolvedName,
+        nickname: resolvedNick,
         document: canonicalDoc,
         documentType: docType,
       };
@@ -733,7 +783,7 @@ export const StudentJoin: React.FC = () => {
       localStorage.setItem(SAVED_DOC_KEY, canonicalDoc);
       localStorage.setItem(SAVED_DOC_TYPE_KEY, docType);
       localStorage.setItem('@MyClassPluss:studentDocument', canonicalDoc);
-      localStorage.setItem('@MyClassPluss:studentName', cleanFullName);
+      localStorage.setItem('@MyClassPluss:studentName', resolvedName);
       localStorage.setItem('@MyClassPluss:studentId', generatedUser.id);
       localStorage.setItem('@MyClassPluss:user', JSON.stringify(generatedUser));
 
@@ -775,9 +825,11 @@ export const StudentJoin: React.FC = () => {
         documentType: generatedUser.documentType,
         role: 'ALUNO',
       });
-
     } catch (err: any) {
-      const msg = err.response?.data?.message || err.message || 'Erro ao conectar à atividade.';
+      const rawMsg = err?.response?.data?.message;
+      const msg = Array.isArray(rawMsg)
+        ? rawMsg.join(' ')
+        : rawMsg || err?.message || 'Erro ao conectar à atividade.';
       setError(msg);
     } finally {
       setLoading(false);
@@ -814,7 +866,7 @@ export const StudentJoin: React.FC = () => {
   const handleToggleMultiSelect = (index: number) => {
     if (hasAnswered || roundFinished) return;
     setSelectedMultiOptions((prev) =>
-      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index]
+      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index],
     );
   };
 
@@ -889,7 +941,11 @@ export const StudentJoin: React.FC = () => {
     const pairedCount = Object.keys(pairedMatches).length;
 
     if (pairedCount < totalExpected) {
-      if (!window.confirm(`Você conectou ${pairedCount} de ${totalExpected} pares. Deseja enviar assim mesmo?`)) {
+      if (
+        !window.confirm(
+          `Você conectou ${pairedCount} de ${totalExpected} pares. Deseja enviar assim mesmo?`,
+        )
+      ) {
         return;
       }
     }
@@ -898,7 +954,9 @@ export const StudentJoin: React.FC = () => {
     const quizKey = currentQuestion?.quizId || 'current_quiz';
     localStorage.setItem(`@MyClassPluss:answered_${quizKey}_${currentQuestion.questionIndex}`, 'true');
 
-    const correctPairs = Object.entries(pairedMatches).filter(([leftId, rightId]) => leftId === rightId).length;
+    const correctPairs = Object.entries(pairedMatches).filter(
+      ([leftId, rightId]) => leftId === rightId,
+    ).length;
     const isFullyCorrect = correctPairs === totalExpected;
 
     const socket = getSocket();
@@ -921,7 +979,8 @@ export const StudentJoin: React.FC = () => {
 
   const handleSendTextAnswer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (hasAnswered || roundFinished || !studentUser || !currentQuestion || !textAnswer.trim()) return;
+    if (hasAnswered || roundFinished || !studentUser || !currentQuestion || !textAnswer.trim())
+      return;
     setHasAnswered(true);
 
     const quizKey = currentQuestion?.quizId || 'current_quiz';
@@ -1030,7 +1089,7 @@ export const StudentJoin: React.FC = () => {
           </div>
 
           {error && (
-            <div className="mb-4 p-3 bg-red-950/50 border border-red-800/80 rounded-xl text-red-300 text-xs flex items-center gap-2">
+            <div className="mb-4 p-3.5 bg-red-950/60 border border-red-700/80 rounded-2xl text-red-200 text-xs flex items-center gap-2.5">
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
               <span>{error}</span>
             </div>
@@ -1069,6 +1128,7 @@ export const StudentJoin: React.FC = () => {
                   setClassCodeInput(e.target.value.toUpperCase());
                   if (classId) setClassId('');
                   if (pinCode) setPinCode('');
+                  if (error) setError('');
                 }}
                 placeholder="Ex: 849201 ou ELE-2026"
                 className={`w-full rounded-xl px-4 py-3 text-sm font-mono font-black uppercase transition-all shadow-inner tracking-wider ${
@@ -1089,7 +1149,11 @@ export const StudentJoin: React.FC = () => {
                 required
                 autoFocus={isLockedByQr}
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (error) setError('');
+                }}
+                onBlur={() => setName((prev) => formatPersonName(prev))}
                 placeholder="Ex: Carlos Eduardo de Oliveira"
                 className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none transition-colors"
               />
@@ -1105,7 +1169,11 @@ export const StudentJoin: React.FC = () => {
                 type="text"
                 required
                 value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
+                onChange={(e) => {
+                  setNickname(e.target.value);
+                  if (error) setError('');
+                }}
+                onBlur={() => setNickname((prev) => formatPersonName(prev))}
                 placeholder="Ex: Cadu, Edu, Relâmpago"
                 className="w-full bg-slate-950 border border-slate-800 focus:border-blue-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none transition-colors font-bold"
               />
@@ -1118,7 +1186,7 @@ export const StudentJoin: React.FC = () => {
                   <IdCard className="w-4 h-4 text-emerald-400" />
                   <span>Documento Institucional Único *</span>
                 </span>
-                
+
                 {/* TOGGLE/RADIO DE DOCUMENTO */}
                 <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
                   <button
@@ -1198,9 +1266,9 @@ export const StudentJoin: React.FC = () => {
   // 2. Avaliação Formal Contínua
   const isFormalEvaluation = Boolean(
     currentQuestion &&
-    (currentQuestion.quizType === 'AVALIACAO' || currentQuestion.quizType === 'AVALIAÇAO') &&
-    currentQuestion.questions &&
-    currentQuestion.questions.length > 0
+      (currentQuestion.quizType === 'AVALIACAO' || currentQuestion.quizType === 'AVALIAÇAO') &&
+      currentQuestion.questions &&
+      currentQuestion.questions.length > 0,
   );
 
   if (isFormalEvaluation && currentQuestion) {
@@ -1281,7 +1349,9 @@ export const StudentJoin: React.FC = () => {
               <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto animate-bounce" />
               <h2 className="text-3xl font-black text-emerald-200">Mandou Bem!</h2>
               <div className="p-3 bg-emerald-500/20 border border-emerald-500/30 rounded-2xl">
-                <span className="text-xs font-bold text-emerald-300 uppercase block">Pontos na Rodada</span>
+                <span className="text-xs font-bold text-emerald-300 uppercase block">
+                  Pontos na Rodada
+                </span>
                 <span className="text-2xl font-black text-white">
                   +{Number(myRankInfo?.roundScore ?? 0)} pts
                 </span>
@@ -1310,7 +1380,9 @@ export const StudentJoin: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Trophy className="w-5 h-5 text-amber-400" />
-                  <span className="text-xs font-bold text-slate-300">{myRankInfo.rank}º Lugar na Turma</span>
+                  <span className="text-xs font-bold text-slate-300">
+                    {myRankInfo.rank}º Lugar na Turma
+                  </span>
                 </div>
                 <span
                   className={
@@ -1325,7 +1397,9 @@ export const StudentJoin: React.FC = () => {
               </div>
               <div className="flex items-center justify-between pt-1 border-t border-slate-800">
                 <span className="text-xs text-slate-400 font-medium">Nota Acadêmica:</span>
-                <span className="text-xl font-black text-white">{Number(myRankInfo.totalGrade ?? 0).toFixed(1)} / 10,0</span>
+                <span className="text-xl font-black text-white">
+                  {Number(myRankInfo.totalGrade ?? 0).toFixed(1)} / 10,0
+                </span>
               </div>
             </div>
           )}
@@ -1334,7 +1408,7 @@ export const StudentJoin: React.FC = () => {
         {(() => {
           const isLastQuestion = Boolean(
             currentQuestion &&
-            currentQuestion.questionIndex + 1 >= (currentQuestion.totalQuestions || 1)
+              currentQuestion.questionIndex + 1 >= (currentQuestion.totalQuestions || 1),
           );
 
           if (isLastQuestion) {
@@ -1374,9 +1448,7 @@ export const StudentJoin: React.FC = () => {
             <div className="w-full max-w-sm bg-slate-900/80 border border-slate-800/90 p-4 rounded-3xl shadow-lg flex items-center justify-center gap-2.5 animate-pulse">
               <Sparkles className="w-4 h-4 text-amber-400 animate-spin" />
               <div className="text-left">
-                <span className="text-xs font-bold text-white block">
-                  Olhe para o telão!
-                </span>
+                <span className="text-xs font-bold text-white block">Olhe para o telão!</span>
                 <span className="text-[11px] text-slate-400 block">
                   Aguarde o instrutor avançar para a próxima pergunta...
                 </span>
@@ -1428,7 +1500,9 @@ export const StudentJoin: React.FC = () => {
             <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto animate-bounce" />
             <h3 className="text-2xl font-black text-white">Resposta Enviada!</h3>
             <p className="text-xs text-slate-400">
-              {myTeam ? `Pontuando para você e para a ${myTeam.name}...` : 'Olhe para o telão e aguarde a apuração da rodada...'}
+              {myTeam
+                ? `Pontuando para você e para a ${myTeam.name}...`
+                : 'Olhe para o telão e aguarde a apuração da rodada...'}
             </p>
           </div>
         ) : (
@@ -1444,12 +1518,17 @@ export const StudentJoin: React.FC = () => {
                 </div>
                 <div className="space-y-2.5">
                   {puzzleItems.map((item, idx) => (
-                    <div key={idx} className="p-3.5 bg-slate-900 border border-slate-800 rounded-2xl flex items-center justify-between shadow-md">
+                    <div
+                      key={idx}
+                      className="p-3.5 bg-slate-900 border border-slate-800 rounded-2xl flex items-center justify-between shadow-md"
+                    >
                       <div className="flex items-center gap-3 pr-2">
                         <span className="w-7 h-7 rounded-xl bg-purple-600/30 text-purple-300 border border-purple-500/40 flex items-center justify-center font-black text-xs shrink-0">
                           {idx + 1}º
                         </span>
-                        <span className="text-xs font-bold text-white line-clamp-2">{item.text}</span>
+                        <span className="text-xs font-bold text-white line-clamp-2">
+                          {item.text}
+                        </span>
                       </div>
                       <div className="flex flex-col gap-1 shrink-0">
                         <button
@@ -1497,10 +1576,18 @@ export const StudentJoin: React.FC = () => {
                   {(currentQuestion.options || []).map((opt, idx) => {
                     const isSelected = selectedMultiOptions.includes(idx);
                     const btnColors = [
-                      isSelected ? 'bg-red-600 ring-4 ring-red-400/60' : 'bg-red-950/60 border border-red-800/80 text-red-200',
-                      isSelected ? 'bg-blue-600 ring-4 ring-blue-400/60' : 'bg-blue-950/60 border border-blue-800/80 text-blue-200',
-                      isSelected ? 'bg-amber-500 ring-4 ring-amber-400/60 text-slate-950' : 'bg-amber-950/60 border border-amber-800/80 text-amber-200',
-                      isSelected ? 'bg-emerald-600 ring-4 ring-emerald-400/60' : 'bg-emerald-950/60 border border-emerald-800/80 text-emerald-200',
+                      isSelected
+                        ? 'bg-red-600 ring-4 ring-red-400/60'
+                        : 'bg-red-950/60 border border-red-800/80 text-red-200',
+                      isSelected
+                        ? 'bg-blue-600 ring-4 ring-blue-400/60'
+                        : 'bg-blue-950/60 border border-blue-800/80 text-blue-200',
+                      isSelected
+                        ? 'bg-amber-500 ring-4 ring-amber-400/60 text-slate-950'
+                        : 'bg-amber-950/60 border border-amber-800/80 text-amber-200',
+                      isSelected
+                        ? 'bg-emerald-600 ring-4 ring-emerald-400/60'
+                        : 'bg-emerald-950/60 border border-emerald-800/80 text-emerald-200',
                     ];
                     const symbols = ['▲', '◆', '●', '■'];
 
@@ -1512,7 +1599,13 @@ export const StudentJoin: React.FC = () => {
                         className={`p-4 rounded-3xl flex flex-col items-center justify-center cursor-pointer transition-all active:scale-95 relative min-h-[140px] shadow-lg ${btnColors[idx % 4]}`}
                       >
                         <div className="absolute top-2.5 right-2.5">
-                          <div className={`w-5 h-5 rounded-md border flex items-center justify-center ${isSelected ? 'bg-white text-slate-950 border-white' : 'border-slate-500'}`}>
+                          <div
+                            className={`w-5 h-5 rounded-md border flex items-center justify-center ${
+                              isSelected
+                                ? 'bg-white text-slate-950 border-white'
+                                : 'border-slate-500'
+                            }`}
+                          >
                             {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                           </div>
                         </div>
@@ -1548,7 +1641,9 @@ export const StudentJoin: React.FC = () => {
 
                 <div className="grid grid-cols-2 gap-2.5 min-h-[160px] max-h-[48vh] overflow-y-auto p-1">
                   <div className="space-y-2">
-                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna A</span>
+                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
+                      Coluna A
+                    </span>
                     {matchingLeftItems.map((item, idx) => {
                       const isPaired = Boolean(pairedMatches[item.id]);
                       const isSelected = selectedLeftId === item.id;
@@ -1585,9 +1680,13 @@ export const StudentJoin: React.FC = () => {
                   </div>
 
                   <div className="space-y-2">
-                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna B</span>
+                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
+                      Coluna B
+                    </span>
                     {matchingRightItems.map((item) => {
-                      const pairedLeftKey = Object.keys(pairedMatches).find((k) => pairedMatches[k] === item.id);
+                      const pairedLeftKey = Object.keys(pairedMatches).find(
+                        (k) => pairedMatches[k] === item.id,
+                      );
                       const isPaired = Boolean(pairedLeftKey);
 
                       return (
@@ -1603,9 +1702,7 @@ export const StudentJoin: React.FC = () => {
                           }`}
                         >
                           <span className="truncate pr-1">{item.text}</span>
-                          {isPaired && (
-                            <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />
-                          )}
+                          {isPaired && <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />}
                         </div>
                       );
                     })}
@@ -1618,45 +1715,54 @@ export const StudentJoin: React.FC = () => {
                   className="w-full bg-teal-600 hover:bg-teal-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-teal-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform mt-2"
                 >
                   <Check className="w-5 h-5" />
-                  <span>Confirmar Associações ({Object.keys(pairedMatches).length}/{matchingLeftItems.length})</span>
+                  <span>
+                    Confirmar Associações ({Object.keys(pairedMatches).length}/
+                    {matchingLeftItems.length})
+                  </span>
                 </button>
               </div>
             )}
 
             {/* VERDADEIRO OU FALSO */}
-            {currentQuestion.type === 'TRUE_FALSE' && (() => {
-              const tfOptions = currentQuestion.options || [];
-              const trueIdx = tfOptions.findIndex((o) => o.text?.toLowerCase() === 'verdadeiro');
-              const falseIdx = tfOptions.findIndex((o) => o.text?.toLowerCase() === 'falso');
+            {currentQuestion.type === 'TRUE_FALSE' &&
+              (() => {
+                const tfOptions = currentQuestion.options || [];
+                const trueIdx = tfOptions.findIndex((o) => o.text?.toLowerCase() === 'verdadeiro');
+                const falseIdx = tfOptions.findIndex((o) => o.text?.toLowerCase() === 'falso');
 
-              const actualTrueIdx = trueIdx !== -1 ? trueIdx : 0;
-              const actualFalseIdx = falseIdx !== -1 ? falseIdx : 1;
+                const actualTrueIdx = trueIdx !== -1 ? trueIdx : 0;
+                const actualFalseIdx = falseIdx !== -1 ? falseIdx : 1;
 
-              return (
-                <div className="grid grid-cols-1 gap-4 h-[65vh]">
-                  <button
-                    type="button"
-                    onClick={() => handleSendMultipleChoice(actualTrueIdx)}
-                    className="bg-blue-600 hover:bg-blue-500 active:scale-95 transition-transform rounded-3xl flex flex-col items-center justify-center text-white shadow-xl shadow-blue-600/30 cursor-pointer p-6"
-                  >
-                    <Check className="w-16 h-16 mb-2" />
-                    <span className="text-2xl font-black uppercase tracking-wider">VERDADEIRO</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSendMultipleChoice(actualFalseIdx)}
-                    className="bg-red-600 hover:bg-red-500 active:scale-95 transition-transform rounded-3xl flex flex-col items-center justify-center text-white shadow-xl shadow-red-600/30 cursor-pointer p-6"
-                  >
-                    <XIcon className="w-16 h-16 mb-2" />
-                    <span className="text-2xl font-black uppercase tracking-wider">FALSO</span>
-                  </button>
-                </div>
-              );
-            })()}
+                return (
+                  <div className="grid grid-cols-1 gap-4 h-[65vh]">
+                    <button
+                      type="button"
+                      onClick={() => handleSendMultipleChoice(actualTrueIdx)}
+                      className="bg-blue-600 hover:bg-blue-500 active:scale-95 transition-transform rounded-3xl flex flex-col items-center justify-center text-white shadow-xl shadow-blue-600/30 cursor-pointer p-6"
+                    >
+                      <Check className="w-16 h-16 mb-2" />
+                      <span className="text-2xl font-black uppercase tracking-wider">
+                        VERDADEIRO
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSendMultipleChoice(actualFalseIdx)}
+                      className="bg-red-600 hover:bg-red-500 active:scale-95 transition-transform rounded-3xl flex flex-col items-center justify-center text-white shadow-xl shadow-red-600/30 cursor-pointer p-6"
+                    >
+                      <XIcon className="w-16 h-16 mb-2" />
+                      <span className="text-2xl font-black uppercase tracking-wider">FALSO</span>
+                    </button>
+                  </div>
+                );
+              })()}
 
             {/* RESPOSTA CURTA */}
             {currentQuestion.type === 'FAST_ANSWER' && (
-              <form onSubmit={handleSendTextAnswer} className="space-y-4 bg-slate-900/90 border border-slate-800 p-6 rounded-3xl shadow-2xl">
+              <form
+                onSubmit={handleSendTextAnswer}
+                className="space-y-4 bg-slate-900/90 border border-slate-800 p-6 rounded-3xl shadow-2xl"
+              >
                 <span className="text-xs font-bold text-blue-400 uppercase tracking-wider block text-center">
                   Digite o termo ou código correto
                 </span>
@@ -1680,43 +1786,50 @@ export const StudentJoin: React.FC = () => {
             )}
 
             {/* SLIDER NUMÉRICO */}
-            {currentQuestion.type === 'SLIDER' && (() => {
-              const conf = parseSliderConfig(currentQuestion.sliderConfig);
-              return (
-                <div className="space-y-6 bg-slate-900/90 border border-slate-800 p-6 rounded-3xl shadow-2xl text-center">
-                  <div className="flex items-center justify-center gap-2 text-slate-300">
-                    <Sliders className="w-5 h-5 text-blue-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider">Ajuste o Valor Estimado</span>
+            {currentQuestion.type === 'SLIDER' &&
+              (() => {
+                const conf = parseSliderConfig(currentQuestion.sliderConfig);
+                return (
+                  <div className="space-y-6 bg-slate-900/90 border border-slate-800 p-6 rounded-3xl shadow-2xl text-center">
+                    <div className="flex items-center justify-center gap-2 text-slate-300">
+                      <Sliders className="w-5 h-5 text-blue-400" />
+                      <span className="text-xs font-bold uppercase tracking-wider">
+                        Ajuste o Valor Estimado
+                      </span>
+                    </div>
+                    <div className="py-4">
+                      <span className="text-5xl font-black text-white font-mono">
+                        {sliderVal} {conf.unit}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={conf.min}
+                      max={conf.max}
+                      step={conf.step || 1}
+                      value={sliderVal}
+                      onChange={(e) => setSliderVal(Number(e.target.value))}
+                      className="w-full h-3 bg-slate-950 rounded-lg appearance-none cursor-pointer accent-blue-500"
+                    />
+                    <div className="flex justify-between text-xs font-bold text-slate-500 px-1 font-mono">
+                      <span>
+                        {conf.min} {conf.unit}
+                      </span>
+                      <span>
+                        {conf.max} {conf.unit}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSendSliderAnswer}
+                      className="w-full bg-emerald-600 hover:bg-emerald-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <Check className="w-5 h-5" />
+                      <span>Confirmar Valor</span>
+                    </button>
                   </div>
-                  <div className="py-4">
-                    <span className="text-5xl font-black text-white font-mono">
-                      {sliderVal} {conf.unit}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={conf.min}
-                    max={conf.max}
-                    step={conf.step || 1}
-                    value={sliderVal}
-                    onChange={(e) => setSliderVal(Number(e.target.value))}
-                    className="w-full h-3 bg-slate-950 rounded-lg appearance-none cursor-pointer accent-blue-500"
-                  />
-                  <div className="flex justify-between text-xs font-bold text-slate-500 px-1 font-mono">
-                    <span>{conf.min} {conf.unit}</span>
-                    <span>{conf.max} {conf.unit}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSendSliderAnswer}
-                    className="w-full bg-emerald-600 hover:bg-emerald-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform"
-                  >
-                    <Check className="w-5 h-5" />
-                    <span>Confirmar Valor</span>
-                  </button>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
             {/* MÚLTIPLA ESCOLHA TRADICIONAL (1 OPÇÃO) */}
             {currentQuestion.type === 'MULTIPLE_CHOICE' && (
@@ -1789,7 +1902,8 @@ export const StudentJoin: React.FC = () => {
         </div>
         <h2 className="text-2xl font-black text-white">Você está no Lobby!</h2>
         <p className="text-sm text-slate-400">
-          Olá <strong className="text-white">{studentUser.nickname || studentUser.name}</strong>, sua presença foi confirmada.
+          Olá <strong className="text-white">{studentUser.nickname || studentUser.name}</strong>, sua
+          presença foi confirmada.
         </p>
 
         {myTeam && (

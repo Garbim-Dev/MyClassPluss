@@ -7,10 +7,22 @@ import {
   Inject,
   forwardRef,
 } from '@nestjs/common';
+
+import {
+  formatPersonName,
+  formatAcademicTitle,
+  sortAlphabeticallyPtBr,
+} from '../../common/utils/text-format.util';
+
 import { PrismaService } from '../../prisma/prisma.service';
 import { SessionGateway } from '../session/session.gateway';
 import * as QRCode from 'qrcode';
 import * as os from 'os';
+
+const ptBrCollator = new Intl.Collator('pt-BR', {
+  sensitivity: 'base',
+  numeric: true,
+});
 
 function getLocalNetworkIp(preferredIp?: string): string {
   if (preferredIp && preferredIp !== 'localhost' && preferredIp !== '127.0.0.1') {
@@ -52,10 +64,14 @@ export class AcademicService {
   ) {}
 
   // =========================================================================
-  // ⚡ HELPERS DE NORMALIZAÇÃO
+  // ⚡ HELPERS DE NORMALIZAÇÃO E FORMATAÇÃO
   // =========================================================================
+  private normalizeAcademicName(name?: string): string {
+    return formatAcademicTitle(name);
+  }
+
   private normalizeSubjectName(name: string): string {
-    return String(name || '').trim().replace(/\s+/g, ' ');
+    return formatAcademicTitle(name);
   }
 
   private normalizeSubjectWorkload(workload: number, fallback = 40): number {
@@ -67,7 +83,7 @@ export class AcademicService {
   }
 
   private normalizeRoomName(name: string): string {
-    return String(name || '').trim().replace(/\s+/g, ' ');
+    return formatAcademicTitle(name);
   }
 
   private normalizeRoomCapacity(capacity?: number): number {
@@ -79,7 +95,7 @@ export class AcademicService {
   }
 
   private normalizePersonName(name?: string): string {
-    return String(name || '').trim().replace(/\s+/g, ' ');
+    return formatPersonName(name);
   }
 
   private normalizeEmail(email?: string): string | null {
@@ -92,9 +108,14 @@ export class AcademicService {
     return clean.length > 0 ? clean : null;
   }
 
-  // ⚡ Listar todas as instituições do professor logado
+  private formatDisplayPersonName(name?: string | null, fallback = 'Aluno'): string {
+    const formatted = formatPersonName(name);
+    return formatted || fallback;
+  }
+
+  // ⚡ Listar todas as instituições do professor logado (em ordem alfabética PT-BR)
   async listInstitutions(teacherId: string) {
-    return this.prisma.institution.findMany({
+    const institutions = await this.prisma.institution.findMany({
       where: { teacherId },
       include: {
         courses: {
@@ -107,17 +128,51 @@ export class AcademicService {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
     });
+
+    const formatted = institutions.map((inst) => ({
+      ...inst,
+      name: formatAcademicTitle(inst.name),
+      courses: sortAlphabeticallyPtBr(
+        inst.courses.map((course) => ({
+          ...course,
+          name: formatAcademicTitle(course.name),
+          classes: sortAlphabeticallyPtBr(
+            course.classes.map((cls) => ({
+              ...cls,
+              modules: sortAlphabeticallyPtBr(
+                cls.modules.map((mod) => ({
+                  ...mod,
+                  room: formatAcademicTitle(mod.room),
+                  subject: mod.subject
+                    ? { ...mod.subject, name: formatAcademicTitle(mod.subject.name) }
+                    : mod.subject,
+                })),
+                (m) => m.subject?.name,
+              ),
+            })),
+            (c) => c.code,
+          ),
+        })),
+        (c) => c.name,
+      ),
+    }));
+
+    return sortAlphabeticallyPtBr(formatted, (i) => i.name);
   }
 
   // ⚡ Criar nova Instituição
   async createInstitution(data: any, teacherId: string) {
+    const cleanName = this.normalizeAcademicName(data.name);
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome da instituição.');
+    }
+
     return this.prisma.institution.create({
       data: {
-        name: data.name,
-        location: data.location || '',
-        description: data.description || '',
+        name: cleanName,
+        location: String(data.location || '').trim().replace(/\s+/g, ' '),
+        description: String(data.description || '').trim(),
         teacherId,
       },
     });
@@ -133,12 +188,25 @@ export class AcademicService {
       throw new NotFoundException('Instituição não encontrada.');
     }
 
+    const cleanName =
+      data.name !== undefined ? this.normalizeAcademicName(data.name) : institution.name;
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome da instituição.');
+    }
+
     return this.prisma.institution.update({
       where: { id },
       data: {
-        name: data.name,
-        location: data.location,
-        description: data.description,
+        name: cleanName,
+        location:
+          data.location !== undefined
+            ? String(data.location || '').trim().replace(/\s+/g, ' ')
+            : institution.location,
+        description:
+          data.description !== undefined
+            ? String(data.description || '').trim()
+            : institution.description,
       },
     });
   }
@@ -158,9 +226,9 @@ export class AcademicService {
     });
   }
 
-  // ⚡ Listar Cursos por Instituição
+  // ⚡ Listar Cursos por Instituição (em ordem alfabética PT-BR)
   async listCoursesByInstitution(institutionId: string) {
-    return this.prisma.course.findMany({
+    const courses = await this.prisma.course.findMany({
       where: { institutionId },
       include: {
         classes: {
@@ -169,12 +237,39 @@ export class AcademicService {
           },
         },
       },
-      orderBy: { name: 'asc' },
     });
+
+    const formatted = courses.map((course) => ({
+      ...course,
+      name: formatAcademicTitle(course.name),
+      classes: sortAlphabeticallyPtBr(
+        course.classes.map((cls) => ({
+          ...cls,
+          modules: sortAlphabeticallyPtBr(
+            cls.modules.map((mod) => ({
+              ...mod,
+              room: formatAcademicTitle(mod.room),
+              subject: mod.subject
+                ? { ...mod.subject, name: formatAcademicTitle(mod.subject.name) }
+                : mod.subject,
+            })),
+            (m) => m.subject?.name,
+          ),
+        })),
+        (c) => c.code,
+      ),
+    }));
+
+    return sortAlphabeticallyPtBr(formatted, (c) => c.name);
   }
 
   // ⚡ Criar Novo Curso vinculado a uma Instituição
   async createCourse(data: { name: string; workload: number; institutionId: string }) {
+    const cleanName = this.normalizeAcademicName(data.name);
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome do curso.');
+    }
+
     const rawWorkload = Number(data.workload);
     const safeWorkload =
       !isNaN(rawWorkload) && rawWorkload > 0
@@ -183,7 +278,7 @@ export class AcademicService {
 
     return this.prisma.course.create({
       data: {
-        name: data.name,
+        name: cleanName,
         workload: safeWorkload,
         institutionId: data.institutionId,
       },
@@ -192,6 +287,11 @@ export class AcademicService {
 
   // ⚡ Atualizar Curso
   async updateCourse(id: string, data: { name: string; workload: number }) {
+    const cleanName = this.normalizeAcademicName(data.name);
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome do curso.');
+    }
+
     const rawWorkload = Number(data.workload);
     const safeWorkload =
       !isNaN(rawWorkload) && rawWorkload > 0
@@ -201,7 +301,7 @@ export class AcademicService {
     return this.prisma.course.update({
       where: { id },
       data: {
-        name: data.name,
+        name: cleanName,
         workload: safeWorkload,
       },
     });
@@ -232,7 +332,7 @@ export class AcademicService {
 
     if (existing) {
       throw new ConflictException(
-        `Já existe a disciplina "${existing.name}" com carga horária de ${safeWorkload}h.`,
+        `Já existe a disciplina "${formatAcademicTitle(existing.name)}" com carga horária de ${safeWorkload}h.`,
       );
     }
 
@@ -264,7 +364,7 @@ export class AcademicService {
     }
 
     const cleanName =
-      data.name !== undefined ? this.normalizeSubjectName(data.name) : current.name;
+      data.name !== undefined ? this.normalizeSubjectName(data.name) : formatAcademicTitle(current.name);
 
     if (!cleanName) {
       throw new BadRequestException('Informe o nome da disciplina.');
@@ -285,7 +385,7 @@ export class AcademicService {
 
     if (duplicate) {
       throw new ConflictException(
-        `Já existe outra disciplina cadastrada como "${duplicate.name}" com carga horária de ${safeWorkload}h.`,
+        `Já existe outra disciplina cadastrada como "${formatAcademicTitle(duplicate.name)}" com carga horária de ${safeWorkload}h.`,
       );
     }
 
@@ -318,7 +418,7 @@ export class AcademicService {
   async createDemand(data: any, teacherId: string) {
     const academicClass = await this.prisma.class.create({
       data: {
-        code: data.classCode,
+        code: String(data.classCode || '').trim(),
         courseId: data.courseId,
         teacherId: teacherId || undefined,
       },
@@ -352,7 +452,7 @@ export class AcademicService {
         data: {
           classId: academicClass.id,
           subjectId,
-          room: data.room || 'Sala Principal',
+          room: this.normalizeRoomName(data.room) || 'Sala Principal',
           shift: data.shift || 'MATUTINO',
           startTime: data.startTime || '07:30',
           endTime: data.endTime || '11:30',
@@ -386,7 +486,7 @@ export class AcademicService {
     await this.prisma.class.update({
       where: { id: academicClass.id },
       data: {
-        code: data.classCode,
+        code: data.classCode ? String(data.classCode).trim() : academicClass.code,
         courseId: data.courseId || undefined,
       },
     });
@@ -396,12 +496,14 @@ export class AcademicService {
         where: { classId: academicClass.id },
       });
 
+      const formattedRoom = data.room ? this.normalizeRoomName(data.room) : undefined;
+
       if (existingModule) {
         await this.prisma.classModule.update({
           where: { id: existingModule.id },
           data: {
             subjectId: data.subjectId || existingModule.subjectId,
-            room: data.room || existingModule.room,
+            room: formattedRoom || existingModule.room,
             shift: data.shift || existingModule.shift,
             startTime: data.startTime || existingModule.startTime,
             endTime: data.endTime || existingModule.endTime,
@@ -414,7 +516,7 @@ export class AcademicService {
           data: {
             classId: academicClass.id,
             subjectId: data.subjectId,
-            room: data.room || 'Sala Principal',
+            room: formattedRoom || 'Sala Principal',
             shift: data.shift || 'MATUTINO',
             startTime: data.startTime || '07:30',
             endTime: data.endTime || '11:30',
@@ -467,8 +569,14 @@ export class AcademicService {
     return { message: 'Turma e todos os seus registros associados foram removidos com sucesso.' };
   }
 
+  // ⚡ Listar Salas (formatadas e em ordem alfabética PT-BR)
   async listRooms() {
-    return this.prisma.room.findMany({ orderBy: { name: 'asc' } });
+    const rooms = await this.prisma.room.findMany();
+    const formatted = rooms.map((room) => ({
+      ...room,
+      name: formatAcademicTitle(room.name),
+    }));
+    return sortAlphabeticallyPtBr(formatted, (r) => r.name);
   }
 
   // ⚡ Criar nova Sala (bloqueia duplicidade ignorando maiúsculas/minúsculas e espaços extras)
@@ -485,7 +593,9 @@ export class AcademicService {
     });
 
     if (existing) {
-      throw new ConflictException(`Já existe uma sala cadastrada como "${existing.name}".`);
+      throw new ConflictException(
+        `Já existe uma sala cadastrada como "${formatAcademicTitle(existing.name)}".`,
+      );
     }
 
     try {
@@ -515,7 +625,7 @@ export class AcademicService {
     }
 
     const cleanName =
-      data.name !== undefined ? this.normalizeRoomName(data.name) : current.name;
+      data.name !== undefined ? this.normalizeRoomName(data.name) : formatAcademicTitle(current.name);
 
     if (!cleanName) {
       throw new BadRequestException('Informe o nome da sala.');
@@ -530,7 +640,7 @@ export class AcademicService {
 
     if (duplicate) {
       throw new ConflictException(
-        `Já existe outra sala cadastrada como "${duplicate.name}".`,
+        `Já existe outra sala cadastrada como "${formatAcademicTitle(duplicate.name)}".`,
       );
     }
 
@@ -565,7 +675,7 @@ export class AcademicService {
     });
   }
 
-  // ⚡ LISTAGEM DE TURMAS COM CONTAGEM REAL DE MATRÍCULAS
+  // ⚡ LISTAGEM DE TURMAS COM ALUNOS FORMATADOS E EM ORDEM ALFABÉTICA PT-BR
   async listClasses(teacherId: string) {
     const classes = await this.prisma.class.findMany({
       where: teacherId ? { teacherId } : {},
@@ -585,24 +695,48 @@ export class AcademicService {
               },
             },
           },
-          orderBy: { createdAt: 'desc' },
         },
-      },
-      orderBy: {
-        id: 'desc',
       },
     });
 
-    return classes.map((c) => {
-      const validEnrollments = c.enrollments.filter((e) => e.user !== null && e.user !== undefined);
+    const formatted = classes.map((c) => {
+      const validEnrollments = sortAlphabeticallyPtBr(
+        c.enrollments
+          .filter((e) => e.user !== null && e.user !== undefined)
+          .map((e) => ({
+            ...e,
+            user: {
+              ...e.user,
+              name: formatPersonName(e.user.name),
+              nickname: e.user.nickname
+                ? formatPersonName(e.user.nickname)
+                : formatPersonName(e.user.name).split(' ')[0],
+            },
+          })),
+        (e) => e.user.name,
+      );
+
       return {
         ...c,
+        course: c.course ? { ...c.course, name: formatAcademicTitle(c.course.name) } : c.course,
+        modules: sortAlphabeticallyPtBr(
+          c.modules.map((m) => ({
+            ...m,
+            room: formatAcademicTitle(m.room),
+            subject: m.subject
+              ? { ...m.subject, name: formatAcademicTitle(m.subject.name) }
+              : m.subject,
+          })),
+          (m) => m.subject?.name,
+        ),
         enrollments: validEnrollments,
       };
     });
+
+    return sortAlphabeticallyPtBr(formatted, (c) => c.code);
   }
 
-  // ⚡ LISTAR TODOS OS ALUNOS CADASTRADOS NO SISTEMA (VISÃO GLOBAL)
+  // ⚡ LISTAR TODOS OS ALUNOS CADASTRADOS NO SISTEMA (FORMATADOS E EM ORDEM ALFABÉTICA PT-BR)
   async listAllStudents(search?: string) {
     const where: any = { role: 'ALUNO' };
 
@@ -642,10 +776,9 @@ export class AcademicService {
           },
         },
       },
-      orderBy: { name: 'asc' },
     });
 
-    return students.map((st) => {
+    const mapped = students.map((st) => {
       const totalActivities = st.examSubmissions.length;
       const sumGrades = st.examSubmissions.reduce((acc, sub) => acc + Number(sub.totalScore ?? 0), 0);
       const averageGrade = totalActivities > 0 ? Number((sumGrades / totalActivities).toFixed(1)) : 0.0;
@@ -654,27 +787,35 @@ export class AcademicService {
       const presentDays = st.attendances.filter((a) => a.status === 'PRESENTE' || a.status === 'JUSTIFICADO').length;
       const attendanceRate = totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 100;
 
+      const formattedName = formatPersonName(st.name);
+      const formattedNickname = formatPersonName((st as any).nickname) || formattedName.split(' ')[0];
+
       return {
         id: st.id,
-        name: st.name,
-        nickname: (st as any).nickname || st.name.split(' ')[0],
+        name: formattedName,
+        nickname: formattedNickname,
         document: (st as any).document || null,
         documentType: (st as any).documentType || 'CPF',
         email: st.email,
         createdAt: st.createdAt,
-        classes: st.enrollments.map((e) => ({
-          classId: e.class.id,
-          classCode: e.class.code,
-          courseName: e.class.course?.name || 'Treinamento Técnico',
-        })),
+        classes: sortAlphabeticallyPtBr(
+          st.enrollments.map((e) => ({
+            classId: e.class.id,
+            classCode: e.class.code,
+            courseName: formatAcademicTitle(e.class.course?.name || 'Treinamento Técnico'),
+          })),
+          (c) => c.classCode,
+        ),
         totalActivities,
         averageGrade,
         attendanceRate,
       };
     });
+
+    return sortAlphabeticallyPtBr(mapped, (st) => st.name);
   }
 
-  // ⚡ LISTAR ALUNOS MATRICULADOS EM UMA TURMA ESPECÍFICA (Resiliente a UUID e Code)
+  // ⚡ LISTAR ALUNOS MATRICULADOS EM UMA TURMA ESPECÍFICA (FORMATADOS E EM ORDEM ALFABÉTICA PT-BR)
   async listClassStudents(classId: string) {
     const targetClass = await this.prisma.class.findFirst({
       where: {
@@ -699,22 +840,28 @@ export class AcademicService {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
     });
 
-    return enrollments.map((e) => ({
-      enrollmentId: e.id,
-      studentId: e.user.id,
-      userId: e.user.id,
-      name: e.user.name,
-      nickname: e.user.nickname || e.user.name.split(' ')[0],
-      document: (e.user as any).document || null,
-      email: e.user.email,
-      joinedAt: e.createdAt,
-    }));
+    const mapped = enrollments.map((e) => {
+      const formattedName = formatPersonName(e.user.name);
+      const formattedNickname = formatPersonName(e.user.nickname) || formattedName.split(' ')[0];
+
+      return {
+        enrollmentId: e.id,
+        studentId: e.user.id,
+        userId: e.user.id,
+        name: formattedName,
+        nickname: formattedNickname,
+        document: (e.user as any).document || null,
+        email: e.user.email,
+        joinedAt: e.createdAt,
+      };
+    });
+
+    return sortAlphabeticallyPtBr(mapped, (st) => st.name);
   }
 
-  // ⚡ ATUALIZAR DADOS DO ALUNO (bloqueia colisão de documento ou e-mail com outro cadastro)
+  // ⚡ ATUALIZAR DADOS DO ALUNO (formata nome/apelido e bloqueia colisão de documento ou e-mail)
   async updateStudent(
     studentId: string,
     data: { name?: string; email?: string; nickname?: string; document?: string },
@@ -728,7 +875,7 @@ export class AcademicService {
     }
 
     const cleanName =
-      data.name !== undefined ? this.normalizePersonName(data.name) : current.name;
+      data.name !== undefined ? this.normalizePersonName(data.name) : formatPersonName(current.name);
 
     if (!cleanName) {
       throw new BadRequestException('Informe o nome completo do aluno.');
@@ -737,7 +884,9 @@ export class AcademicService {
     const cleanNickname =
       data.nickname !== undefined
         ? this.normalizePersonName(data.nickname) || null
-        : current.nickname;
+        : current.nickname
+        ? formatPersonName(current.nickname)
+        : null;
 
     const cleanEmail =
       data.email !== undefined ? this.normalizeEmail(data.email) : current.email;
@@ -756,7 +905,7 @@ export class AcademicService {
       });
       if (docOwner) {
         throw new ConflictException(
-          `O documento informado já está vinculado ao aluno "${docOwner.name}".`,
+          `O documento informado já está vinculado ao aluno "${formatPersonName(docOwner.name)}".`,
         );
       }
     }
@@ -770,7 +919,7 @@ export class AcademicService {
       });
       if (emailOwner) {
         throw new ConflictException(
-          `O e-mail "${cleanEmail}" já está vinculado ao aluno "${emailOwner.name}".`,
+          `O e-mail "${cleanEmail}" já está vinculado ao aluno "${formatPersonName(emailOwner.name)}".`,
         );
       }
     }
@@ -795,7 +944,7 @@ export class AcademicService {
     }
   }
 
-  // ⚡ MATRICULAR ALUNO MANUALMENTE PELO PROFESSOR (reaproveita cadastro global e bloqueia duplicidade na turma)
+  // ⚡ MATRICULAR ALUNO MANUALMENTE PELO PROFESSOR (formata dados, reaproveita cadastro global e bloqueia duplicidade)
   async enrollStudentManual(
     classId: string,
     data: { name: string; email?: string; nickname?: string; document?: string },
@@ -838,14 +987,13 @@ export class AcademicService {
 
     if (userByDoc && userByEmail && userByDoc.id !== userByEmail.id) {
       throw new ConflictException(
-        `Conflito de cadastro: o documento pertence a "${userByDoc.name}" e o e-mail pertence a "${userByEmail.name}".`,
+        `Conflito de cadastro: o documento pertence a "${formatPersonName(userByDoc.name)}" e o e-mail pertence a "${formatPersonName(userByEmail.name)}".`,
       );
     }
 
     let student = userByDoc || userByEmail;
 
     if (student) {
-      // Bloqueia matrícula repetida na mesma turma
       const alreadyEnrolled = await this.prisma.enrollment.findUnique({
         where: {
           userId_classId: {
@@ -857,12 +1005,16 @@ export class AcademicService {
 
       if (alreadyEnrolled) {
         throw new ConflictException(
-          `O aluno "${student.name}" já está matriculado nesta turma.`,
+          `O aluno "${formatPersonName(student.name)}" já está matriculado nesta turma.`,
         );
       }
 
-      // Complementa campos ainda ausentes no cadastro reaproveitado
+      // Complementa campos ausentes e padroniza capitalização do cadastro reaproveitado
       const updatePatch: any = {};
+      const formattedExistingName = formatPersonName(student.name);
+      if (formattedExistingName && formattedExistingName !== student.name) {
+        updatePatch.name = formattedExistingName;
+      }
       if (!student.document && cleanDocument) updatePatch.document = cleanDocument;
       if (!student.nickname && cleanNickname) updatePatch.nickname = cleanNickname;
       if (!student.email && cleanEmail) updatePatch.email = cleanEmail;
@@ -874,7 +1026,6 @@ export class AcademicService {
         });
       }
     } else {
-      // Verifica se já existe aluno com o mesmo nome na turma sem documento distinto
       const sameNameInClass = await this.prisma.enrollment.findFirst({
         where: {
           classId: realClassId,
@@ -889,7 +1040,7 @@ export class AcademicService {
 
       if (sameNameInClass && (!cleanDocument || !sameNameInClass.user.document)) {
         throw new ConflictException(
-          `Já existe um aluno chamado "${sameNameInClass.user.name}" matriculado nesta turma. Informe um documento distinto caso sejam homônimos.`,
+          `Já existe um aluno chamado "${formatPersonName(sameNameInClass.user.name)}" matriculado nesta turma. Informe um documento distinto caso sejam homônimos.`,
         );
       }
 
@@ -925,7 +1076,7 @@ export class AcademicService {
     } catch (error: any) {
       if (error?.code === 'P2002') {
         throw new ConflictException(
-          `O aluno "${student.name}" já está matriculado nesta turma.`,
+          `O aluno "${formatPersonName(student.name)}" já está matriculado nesta turma.`,
         );
       }
       throw error;
@@ -1087,14 +1238,21 @@ export class AcademicService {
         data: { userId: targetUserId },
       }).catch(() => {});
 
-      // 4. Copia documento para o Aluno Principal caso esteja sem
+      // 4. Copia documento para o Aluno Principal caso esteja sem e padroniza o nome
       const sourceDoc = (sourceUser as any).document;
       const targetDoc = (targetUser as any).document;
+      const formattedTargetName = formatPersonName(targetUser.name);
 
-      if (!targetDoc && sourceDoc) {
+      const targetPatch: any = {};
+      if (!targetDoc && sourceDoc) targetPatch.document = sourceDoc;
+      if (formattedTargetName && formattedTargetName !== targetUser.name) {
+        targetPatch.name = formattedTargetName;
+      }
+
+      if (Object.keys(targetPatch).length > 0) {
         await tx.user.update({
           where: { id: targetUserId },
-          data: { document: sourceDoc } as any,
+          data: targetPatch,
         });
       }
 
@@ -1125,15 +1283,19 @@ export class AcademicService {
 
       return {
         success: true,
-        message: `Cadastros unificados com sucesso. Histórico pedagógico atribuído a ${targetUser.name}.`,
+        message: `Cadastros unificados com sucesso. Histórico pedagógico atribuído a ${formattedTargetName}.`,
       };
     });
   }
 
+  // ⚡ Listar Disciplinas (formatadas e em ordem alfabética PT-BR)
   async listSubjects() {
-    return this.prisma.subject.findMany({
-      orderBy: { name: 'asc' },
-    });
+    const subjects = await this.prisma.subject.findMany();
+    const formatted = subjects.map((subj) => ({
+      ...subj,
+      name: formatAcademicTitle(subj.name),
+    }));
+    return sortAlphabeticallyPtBr(formatted, (s) => s.name);
   }
 
   // ⚡ QR CODE DE ACESSO À TURMA
@@ -1170,7 +1332,7 @@ export class AcademicService {
     return {
       classId: targetClass.id,
       classCode: pinCode,
-      courseName: targetClass.course?.name || 'Curso Técnico',
+      courseName: formatAcademicTitle(targetClass.course?.name || 'Curso Técnico'),
       joinUrl,
       qrCodeImage,
     };
@@ -1205,7 +1367,7 @@ export class AcademicService {
     }
 
     const currentSubject = classData.modules.find((m) => m.subjectId === targetSubjectId)?.subject || null;
-    const subjectName = currentSubject?.name || 'Conhecimentos Gerais';
+    const subjectName = formatAcademicTitle(currentSubject?.name || 'Conhecimentos Gerais');
 
     const examSubmissions = await this.prisma.examSubmission.findMany({
       where: {
@@ -1240,14 +1402,16 @@ export class AcademicService {
     const studentsList = Array.from(allUsersMap.values());
 
     const studentsReport = studentsList.map((student, index) => {
-      const studentName = student?.name || student?.email || `Aluno #${index + 1}`;
+      const studentName = student?.name
+        ? formatPersonName(student.name)
+        : student?.email || `Aluno #${index + 1}`;
 
       const studentSubs = examSubmissions.filter(
         (s: any) =>
           s.userId === student.id ||
           s.user?.id === student.id ||
-          s.user?.email?.toLowerCase() === student.email?.toLowerCase() ||
-          s.user?.name?.trim().toLowerCase() === student.name?.trim().toLowerCase(),
+          (student.email && s.user?.email?.toLowerCase() === student.email?.toLowerCase()) ||
+          (student.name && s.user?.name?.trim().toLowerCase() === student.name?.trim().toLowerCase()),
       );
 
       let sumActivityGrades = 0;
@@ -1321,7 +1485,13 @@ export class AcademicService {
       };
     });
 
-    studentsReport.sort((a, b) => b.totalGrade - a.totalGrade);
+    // Ordena por maior nota; em caso de empate, desempata em ordem alfabética PT-BR
+    studentsReport.sort((a, b) => {
+      if (b.totalGrade !== a.totalGrade) {
+        return b.totalGrade - a.totalGrade;
+      }
+      return ptBrCollator.compare(a.name, b.name);
+    });
     studentsReport.forEach((s, idx) => (s.rank = idx + 1));
 
     const totalStudents = studentsReport.length;
@@ -1338,7 +1508,7 @@ export class AcademicService {
     return {
       classInfo: {
         code: classData.code,
-        courseName: classData.course?.name || 'Aprendendo em Casa',
+        courseName: formatAcademicTitle(classData.course?.name || 'Aprendendo em Casa'),
         subjectName,
       },
       activityCounts: {
@@ -1421,8 +1591,8 @@ export class AcademicService {
 
     submissions.forEach((sub: any) => {
       const subjectId = sub.quiz?.subjectId || sub.quiz?.subject?.id || 'geral';
-      const subjectName = sub.quiz?.subject?.name || 'Conhecimentos Gerais';
-      const courseName = sub.class?.course?.name || 'Treinamento Técnico';
+      const subjectName = formatAcademicTitle(sub.quiz?.subject?.name || 'Conhecimentos Gerais');
+      const courseName = formatAcademicTitle(sub.class?.course?.name || 'Treinamento Técnico');
 
       if (!subjectsMap.has(subjectId)) {
         subjectsMap.set(subjectId, {
@@ -1470,29 +1640,40 @@ export class AcademicService {
       }
     });
 
-    const subjectsReport = Array.from(subjectsMap.values()).map((subj) => {
-      const totalActivities = subj.exams.length + subj.quizzes.length + subj.practices.length;
-      const finalSubjectGrade =
-        totalActivities > 0 ? Number((subj.totalGradeSum / totalActivities).toFixed(1)) : 0.0;
+    const subjectsReport = sortAlphabeticallyPtBr(
+      Array.from(subjectsMap.values()).map((subj) => {
+        const totalActivities = subj.exams.length + subj.quizzes.length + subj.practices.length;
+        const finalSubjectGrade =
+          totalActivities > 0 ? Number((subj.totalGradeSum / totalActivities).toFixed(1)) : 0.0;
 
-      return {
-        subjectId: subj.subjectId,
-        subjectName: subj.subjectName,
-        courseName: subj.courseName,
-        totalActivities,
-        totalExams: subj.exams.length,
-        totalQuizzes: subj.quizzes.length,
-        totalPractices: subj.practices.length,
-        finalGrade: finalSubjectGrade,
-        isApproved: finalSubjectGrade >= 7.0,
-        exams: subj.exams,
-        quizzes: subj.quizzes,
-        practices: subj.practices,
-      };
-    });
+        return {
+          subjectId: subj.subjectId,
+          subjectName: subj.subjectName,
+          courseName: subj.courseName,
+          totalActivities,
+          totalExams: subj.exams.length,
+          totalQuizzes: subj.quizzes.length,
+          totalPractices: subj.practices.length,
+          finalGrade: finalSubjectGrade,
+          isApproved: finalSubjectGrade >= 7.0,
+          exams: subj.exams,
+          quizzes: subj.quizzes,
+          practices: subj.practices,
+        };
+      }),
+      (s) => s.subjectName,
+    );
+
+    const formattedStudent = userRecord
+      ? {
+          ...userRecord,
+          name: formatPersonName(userRecord.name),
+          nickname: userRecord.nickname ? formatPersonName(userRecord.nickname) : null,
+        }
+      : { name: formatPersonName(cleanInput), document: cleanDoc };
 
     return {
-      student: userRecord || { name: cleanInput, document: cleanDoc },
+      student: formattedStudent,
       subjects: subjectsReport,
       totalSubmissions: submissions.length,
     };
@@ -1502,7 +1683,7 @@ export class AcademicService {
     return this.getClassQrCode(classId, serverIp);
   }
 
-  // ⚡ ENTRADA POR CÓDIGO DA TURMA (normaliza dados e evita duplicação de usuário)
+  // ⚡ ENTRADA POR CÓDIGO DA TURMA (formata nome/apelido, normaliza dados e evita duplicação)
   async joinClassByCode(
     classCode: string,
     name: string,
@@ -1544,7 +1725,7 @@ export class AcademicService {
 
     if (userByDoc && userByEmail && userByDoc.id !== userByEmail.id) {
       throw new ConflictException(
-        `Conflito de cadastro: o documento pertence a "${userByDoc.name}" e o e-mail pertence a "${userByEmail.name}".`,
+        `Conflito de cadastro: o documento pertence a "${formatPersonName(userByDoc.name)}" e o e-mail pertence a "${formatPersonName(userByEmail.name)}".`,
       );
     }
 
@@ -1587,6 +1768,10 @@ export class AcademicService {
       }
     } else {
       const patch: any = {};
+      const formattedExistingName = formatPersonName(user.name);
+      if (formattedExistingName && formattedExistingName !== user.name) {
+        patch.name = formattedExistingName;
+      }
       if (!user.document && cleanDocument) patch.document = cleanDocument;
       if (!user.nickname && cleanNickname) patch.nickname = cleanNickname;
       if (!user.email && cleanEmail) patch.email = cleanEmail;
@@ -1898,12 +2083,13 @@ export class AcademicService {
     // ⚡ 7. Notificação ao vivo via WebSocket
     try {
       const roomToNotify = validClassId || body.classId || 'all';
+      const formattedUserName = this.formatDisplayPersonName(userRecord.name, 'Aluno Avaliado');
       const livePayload = {
         quizId: body.quizId,
         classId: validClassId,
         userId: targetUserId,
-        userName: userRecord.name,
-        nickname: userRecord.nickname || userRecord.name,
+        userName: formattedUserName,
+        nickname: formatPersonName(userRecord.nickname) || formattedUserName,
         document: userRecord.document,
         totalScore: finalGrade,
         totalCorrect: correctCount,
@@ -1955,7 +2141,15 @@ export class AcademicService {
     }
 
     const uniqueList = Array.from(uniqueUserSubmissions.values());
-    uniqueList.sort((a, b) => b.totalScore - a.totalScore);
+    uniqueList.sort((a, b) => {
+      if (b.totalScore !== a.totalScore) {
+        return b.totalScore - a.totalScore;
+      }
+      return ptBrCollator.compare(
+        this.formatDisplayPersonName(a.user?.name),
+        this.formatDisplayPersonName(b.user?.name),
+      );
+    });
 
     return uniqueList.map((sub, index) => {
       const answersMatrix: { [key: number]: boolean } = {};
@@ -1966,7 +2160,7 @@ export class AcademicService {
       return {
         rank: index + 1,
         userId: sub.userId,
-        userName: sub.user?.name || 'Aluno',
+        userName: this.formatDisplayPersonName(sub.user?.name),
         score: Math.round(Number(sub.totalScore ?? 0) * 100),
         totalGrade: Number(Number(sub.totalScore ?? 0).toFixed(1)),
         isApproved: sub.isApproved,
@@ -2024,16 +2218,23 @@ export class AcademicService {
       };
     });
 
-    return {
-      quizTitle: quiz?.title,
-      totalStudents,
-      leaderboard: submissions.map((s) => ({
+    const leaderboard = submissions
+      .map((s) => ({
         userId: s.userId,
-        userName: s.user?.name || 'Aluno',
+        userName: this.formatDisplayPersonName(s.user?.name),
         score: Number(Number(s.totalScore ?? 0).toFixed(1)),
         totalCorrect: s.totalCorrect,
         isApproved: s.isApproved,
-      })),
+      }))
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return ptBrCollator.compare(a.userName, b.userName);
+      });
+
+    return {
+      quizTitle: quiz?.title,
+      totalStudents,
+      leaderboard,
       questionsHeatmap,
     };
   }
@@ -2074,8 +2275,8 @@ export class AcademicService {
     return submissions.map((sub: any) => ({
       id: sub.id,
       quizTitle: sub.quiz?.title || 'Avaliação Oficial',
-      subjectName: sub.quiz?.subject?.name || 'Conhecimentos Gerais',
-      courseName: sub.class?.course?.name || 'Treinamento Técnico',
+      subjectName: formatAcademicTitle(sub.quiz?.subject?.name || 'Conhecimentos Gerais'),
+      courseName: formatAcademicTitle(sub.class?.course?.name || 'Treinamento Técnico'),
       classCode: sub.class?.code || 'Avulsa / Sessão Aberta',
       date: new Date(sub.submittedAt).toLocaleDateString('pt-BR'),
       totalCorrect: Number(sub.totalCorrect ?? 0),
@@ -2119,12 +2320,12 @@ export class AcademicService {
     return { success: true, message: 'Chamada salva com sucesso!' };
   }
 
-  // ⚡ LISTAR CHAMADA DE UMA TURMA EM DATA ESPECÍFICA
+  // ⚡ LISTAR CHAMADA DE UMA TURMA EM DATA ESPECÍFICA (em ordem alfabética PT-BR)
   async getAttendance(classId: string, date: string) {
     const classDate = new Date(date);
     classDate.setHours(0, 0, 0, 0);
 
-    return this.prisma.attendance.findMany({
+    const records = await this.prisma.attendance.findMany({
       where: {
         classId,
         date: classDate,
@@ -2133,6 +2334,19 @@ export class AcademicService {
         user: true,
       },
     });
+
+    const formatted = records.map((rec) => ({
+      ...rec,
+      user: rec.user
+        ? {
+            ...rec.user,
+            name: formatPersonName(rec.user.name),
+            nickname: rec.user.nickname ? formatPersonName(rec.user.nickname) : null,
+          }
+        : rec.user,
+    }));
+
+    return sortAlphabeticallyPtBr(formatted, (r) => r.user?.name);
   }
 
   async getClassAttendanceByDate(classId: string, date: string) {
@@ -2182,7 +2396,9 @@ export class AcademicService {
             id: sub.quizId,
             title: sub.quiz?.title || 'Avaliação / Atividade',
             type: sub.quiz?.type || 'AVALIACAO',
-            subject: { name: sub.quiz?.subject?.name || 'Geral' },
+            subject: {
+              name: formatAcademicTitle(sub.quiz?.subject?.name || 'Geral'),
+            },
           },
           class: {
             id: sub.classId,
@@ -2198,7 +2414,7 @@ export class AcademicService {
 
       sessionsMap[key].answers.push({
         userId: sub.userId,
-        userName: sub.user?.name || 'Aluno',
+        userName: this.formatDisplayPersonName(sub.user?.name),
         isCorrect: sub.isApproved,
         scoreEarned: scoreNum,
         finalGrade: scoreNum,
@@ -2207,7 +2423,10 @@ export class AcademicService {
       });
     });
 
-    return Object.values(sessionsMap);
+    return Object.values(sessionsMap).map((session) => ({
+      ...session,
+      answers: sortAlphabeticallyPtBr(session.answers, (a: any) => a.userName),
+    }));
   }
 
   async getStudentPortalSummary(userId: string) {
@@ -2236,7 +2455,7 @@ export class AcademicService {
     };
   }
 
-  // ⚡ RELATÓRIO CONSOLIDADO DE FREQUÊNCIA DA TURMA
+  // ⚡ RELATÓRIO CONSOLIDADO DE FREQUÊNCIA DA TURMA (em ordem alfabética PT-BR)
   async getConsolidatedAttendanceReport(classId: string) {
     const classData = await this.prisma.class.findFirst({
       where: {
@@ -2268,9 +2487,11 @@ export class AcademicService {
 
     classData.enrollments.forEach((enrollment) => {
       const student = enrollment.user;
+      const displayName = student.name ? formatPersonName(student.name) : student.email || 'Aluno';
+
       reportMap.set(student.id, {
         studentId: student.id,
-        studentName: student.name || student.email,
+        studentName: displayName,
         email: student.email,
         totalClasses: totalDays,
         presentCount: 0,
@@ -2293,19 +2514,22 @@ export class AcademicService {
       }
     });
 
-    const consolidatedList = Array.from(reportMap.values()).map((item) => {
-      const percentage = Number(((item.presentCount / totalDays) * 100).toFixed(1));
-      return {
-        ...item,
-        percentage,
-        isAtRisk: percentage < 75.0,
-      };
-    });
+    const consolidatedList = sortAlphabeticallyPtBr(
+      Array.from(reportMap.values()).map((item) => {
+        const percentage = Number(((item.presentCount / totalDays) * 100).toFixed(1));
+        return {
+          ...item,
+          percentage,
+          isAtRisk: percentage < 75.0,
+        };
+      }),
+      (item) => item.studentName,
+    );
 
     return {
       classId: classData.id,
       className: classData.code,
-      courseName: classData.course?.name || 'Treinamento Técnico',
+      courseName: formatAcademicTitle(classData.course?.name || 'Treinamento Técnico'),
       totalRegisteredDays: uniqueClassDays,
       report: consolidatedList,
     };
@@ -2329,7 +2553,7 @@ export class AcademicService {
     }
   }
 
-  // ⚡ LISTAR QUESTÕES DO BANCO PESSOAL DO PROFESSOR
+  // ⚡ LISTAR QUESTÕES DO BANCO PESSOAL DO PROFESSOR (favoritas primeiro, depois ordem alfabética PT-BR)
   async listPersonalQuestions(
     teacherId: string,
     search?: string,
@@ -2350,9 +2574,13 @@ export class AcademicService {
       where.title = { contains: search, mode: 'insensitive' };
     }
 
-    return this.prisma.personalQuestion.findMany({
-      where,
-      orderBy: [{ isFavorite: 'desc' }, { createdAt: 'desc' }],
+    const questions = await this.prisma.personalQuestion.findMany({ where });
+
+    return [...questions].sort((a, b) => {
+      if (a.isFavorite !== b.isFavorite) {
+        return a.isFavorite ? -1 : 1;
+      }
+      return ptBrCollator.compare(a.title, b.title);
     });
   }
 
@@ -2365,7 +2593,7 @@ export class AcademicService {
     return this.prisma.personalQuestion.create({
       data: {
         teacherId,
-        title: data.title,
+        title: String(data.title || '').trim(),
         imageUrl: data.imageUrl || null,
         type: data.type || 'MULTIPLE_CHOICE',
         weight: Number(data.weight) || 2.5,
@@ -2401,13 +2629,19 @@ export class AcademicService {
   }
 
   // =========================================================================
-  // ⚡ GESTÃO DE AULAS, SLIDES E MATERIAIS DE ESTUDO
+  // ⚡ GESTÃO DE AULAS, SLIDES E MATERIAIS DE ESTUDO (em ordem alfabética PT-BR)
   // =========================================================================
   async listLessonsBySubject(subjectId: string) {
-    return this.prisma.lesson.findMany({
+    const lessons = await this.prisma.lesson.findMany({
       where: { subjectId },
-      orderBy: { createdAt: 'desc' },
     });
+
+    const formatted = lessons.map((lesson) => ({
+      ...lesson,
+      title: formatAcademicTitle(lesson.title),
+    }));
+
+    return sortAlphabeticallyPtBr(formatted, (l) => l.title);
   }
 
   async listLessonsByClass(classId: string) {
@@ -2426,7 +2660,7 @@ export class AcademicService {
 
     const subjectIds = classData.modules.map((m) => m.subjectId);
 
-    return this.prisma.lesson.findMany({
+    const lessons = await this.prisma.lesson.findMany({
       where: {
         OR: [
           { classId: classData.id },
@@ -2438,8 +2672,17 @@ export class AcademicService {
           select: { name: true },
         },
       },
-      orderBy: { createdAt: 'desc' },
     });
+
+    const formatted = lessons.map((lesson) => ({
+      ...lesson,
+      title: formatAcademicTitle(lesson.title),
+      subject: lesson.subject
+        ? { ...lesson.subject, name: formatAcademicTitle(lesson.subject.name) }
+        : lesson.subject,
+    }));
+
+    return sortAlphabeticallyPtBr(formatted, (l) => l.title);
   }
 
   async createLesson(data: {
@@ -2457,6 +2700,11 @@ export class AcademicService {
       throw new NotFoundException('Disciplina não encontrada.');
     }
 
+    const cleanTitle = this.normalizeAcademicName(data.title);
+    if (!cleanTitle) {
+      throw new BadRequestException('Informe o título da aula.');
+    }
+
     let validClassId: string | null = null;
     if (data.classId && typeof data.classId === 'string' && data.classId.trim() !== '') {
       const classExists = await this.prisma.class.findFirst({
@@ -2472,7 +2720,7 @@ export class AcademicService {
     try {
       return await this.prisma.lesson.create({
         data: {
-          title: data.title,
+          title: cleanTitle,
           description: data.description || '',
           fileUrl: data.fileUrl || '',
           subjectId: data.subjectId,

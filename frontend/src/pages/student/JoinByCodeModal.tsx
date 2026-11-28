@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../../services/api';
+import { formatPersonName } from '../../utils/formatters';
 import { KeyRound, User, Mail, Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 
 interface JoinByCodeModalProps {
@@ -22,26 +23,61 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
 
   if (!isOpen) return null;
 
+  const handleClose = () => {
+    setError('');
+    setSuccessMsg('');
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
+    if (loading) return;
+
     setError('');
+    setSuccessMsg('');
+
+    const cleanCode = classCode.trim().toUpperCase();
+    const cleanName = formatPersonName(name);
+    const cleanEmail = email.trim().toLowerCase();
+
+    setName(cleanName);
+
+    if (!cleanCode) {
+      setError('Informe o código da turma.');
+      return;
+    }
+
+    if (!cleanName || cleanName.split(' ').length < 2) {
+      setError('Informe seu nome completo (nome e sobrenome).');
+      return;
+    }
+
+    setLoading(true);
 
     try {
       const res = await api.post('/academic/join-by-code', {
-        classCode: classCode.trim().toUpperCase(),
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
+        classCode: cleanCode,
+        name: cleanName,
+        email: cleanEmail,
       });
 
-      setSuccessMsg('Matrícula realizada com sucesso! Entrando na turma...');
+      setSuccessMsg(
+        res.data?.message || 'Matrícula realizada com sucesso! Entrando na turma...',
+      );
       setTimeout(() => {
         setSuccessMsg('');
+        setClassCode('');
+        setName('');
+        setEmail('');
         onSuccess(res.data.classId);
         onClose();
       }, 1500);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Erro ao entrar na turma. Verifique o código e tente novamente.');
+      const rawMsg = err?.response?.data?.message;
+      const message = Array.isArray(rawMsg)
+        ? rawMsg.join(' ')
+        : rawMsg || 'Erro ao entrar na turma. Verifique o código e tente novamente.';
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -50,10 +86,9 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-fade-in font-sans">
       <div className="bg-[#0b1120] border border-slate-800 rounded-3xl w-full max-w-md p-6 sm:p-8 shadow-2xl relative text-slate-100 space-y-6">
-        
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleClose}
           className="absolute top-5 right-5 text-slate-400 hover:text-white p-1.5 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
@@ -77,7 +112,7 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
         )}
 
         {error && (
-          <div className="p-3 bg-red-950/50 border border-red-800/80 rounded-xl flex items-center gap-2 text-red-300 text-xs">
+          <div className="p-3.5 bg-red-950/60 border border-red-700/80 rounded-2xl flex items-center gap-2.5 text-red-200 text-xs">
             <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
             <span>{error}</span>
           </div>
@@ -95,7 +130,10 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
                 required
                 placeholder="Ex: APB-MMI-2026.01"
                 value={classCode}
-                onChange={(e) => setClassCode(e.target.value)}
+                onChange={(e) => {
+                  setClassCode(e.target.value.toUpperCase());
+                  if (error) setError('');
+                }}
                 className="w-full bg-[#0f172a] border border-slate-800 focus:border-blue-500 rounded-xl pl-10 pr-4 py-3 text-sm text-white font-mono uppercase tracking-wider focus:outline-none"
               />
             </div>
@@ -112,7 +150,11 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
                 required
                 placeholder="Digite seu nome completo"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (error) setError('');
+                }}
+                onBlur={() => setName((prev) => formatPersonName(prev))}
                 className="w-full bg-[#0f172a] border border-slate-800 focus:border-blue-500 rounded-xl pl-10 pr-4 py-3 text-xs text-white focus:outline-none"
               />
             </div>
@@ -129,7 +171,10 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
                 required
                 placeholder="seu.email@exemplo.com"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (error) setError('');
+                }}
                 className="w-full bg-[#0f172a] border border-slate-800 focus:border-blue-500 rounded-xl pl-10 pr-4 py-3 text-xs text-white focus:outline-none"
               />
             </div>
@@ -140,14 +185,9 @@ export const JoinByCodeModal: React.FC<JoinByCodeModalProps> = ({
             disabled={loading}
             className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 rounded-xl text-xs transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 mt-2"
           >
-            {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <span>Entrar na Turma</span>
-            )}
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Entrar na Turma</span>}
           </button>
         </form>
-
       </div>
     </div>
   );

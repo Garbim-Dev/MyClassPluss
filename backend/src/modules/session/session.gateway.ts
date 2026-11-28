@@ -9,6 +9,15 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  formatPersonName,
+  sortAlphabeticallyPtBr,
+} from '../../common/utils/text-format.util';
+
+const ptBrCollator = new Intl.Collator('pt-BR', {
+  sensitivity: 'base',
+  numeric: true,
+});
 
 interface TeamItem {
   id: string;
@@ -105,6 +114,24 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
   constructor(private prisma: PrismaService) {}
 
+  private normalizeDocument(doc?: string): string | null {
+    const raw = String(doc || '').trim();
+    if (!raw || raw.includes('@')) return null;
+    const clean = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    return clean.length > 0 ? clean : null;
+  }
+
+  private buildFallbackSlug(name: string): string {
+    return (
+      name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '.')
+        .replace(/^\.+|\.+$/g, '') || `aluno.${Date.now()}`
+    );
+  }
+
   handleConnection(client: Socket) {}
 
   handleDisconnect(client: Socket) {
@@ -177,7 +204,10 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
   }
 
   // Resolve a chave primária canônica da sala (UUID da turma quando existir)
-  private async resolvePrimaryRoomKey(rawKey?: string, classId?: string): Promise<{ primaryKey: string; foundClass: any | null }> {
+  private async resolvePrimaryRoomKey(
+    rawKey?: string,
+    classId?: string,
+  ): Promise<{ primaryKey: string; foundClass: any | null }> {
     const activeKey = rawKey || classId || '';
     if (!activeKey) return { primaryKey: '', foundClass: null };
 
@@ -199,20 +229,30 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const room = this.rooms[roomKey];
     if (!room) return;
 
-    const studentList = Object.values(room.students);
+    const studentList = sortAlphabeticallyPtBr(
+      Object.values(room.students).map((s) => {
+        const formattedName = formatPersonName(s.userName) || s.userName;
+        const formattedNickname =
+          formatPersonName(s.nickname) || formattedName.split(' ')[0];
+
+        return {
+          userId: s.userId,
+          userName: formattedName,
+          nickname: formattedNickname,
+          document: s.document,
+          teamName: s.teamName,
+          teamColor: s.teamColor,
+        };
+      }),
+      (s) => s.userName,
+    );
+
     const payload = {
       roomKey,
       classId: room.classId,
       pinCode: room.pinCode,
       isTeamMode: room.isTeamMode,
-      students: studentList.map((s) => ({
-        userId: s.userId,
-        userName: s.userName,
-        nickname: s.nickname,
-        document: s.document,
-        teamName: s.teamName,
-        teamColor: s.teamColor,
-      })),
+      students: studentList,
       totalStudents: studentList.length,
     };
 
@@ -268,7 +308,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     });
   }
 
-  // 2. ENTRADA DO ALUNO (COM SINCRONIZAÇÃO AUTOMÁTICA PARA ATRASADOS)
+  // 2. ENTRADA DO ALUNO (COM FORMATAÇÃO PT-BR, ANTI-DUPLICIDADE E SINCRONIZAÇÃO PARA ATRASADOS)
   @SubscribeMessage('join_room')
   async handleJoinRoom(
     @MessageBody()
@@ -304,70 +344,158 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
 
     const room = this.getOrCreateRoom(primaryRoomKey);
-    room.classId = primaryRoomKey;
+    room.classId = foundClass?.id || room.classId || primaryRoomKey;
     if (data.pinCode) room.pinCode = data.pinCode;
 
     if (data.role !== 'PROFESSOR') {
-      const cleanDoc = data.document ? data.document.replace(/\D/g, '').trim() : null;
-      const cleanName = data.fullName ? data.fullName.trim() : 'Aluno';
+      const cleanDoc = this.normalizeDocument(data.document);
+      const docLower = cleanDoc ? cleanDoc.toLowerCase() : null;
+      const cleanName = formatPersonName(data.fullName) || 'Aluno';
+      const cleanNickname = formatPersonName(data.nickname) || cleanName.split(' ')[0];
 
-      let userRecord = await (this.prisma.user as any).findFirst({
-        where: {
-          OR: [
-            ...(data.userId ? [{ id: data.userId }] : []),
-            ...(cleanDoc ? [{ document: cleanDoc }] : []),
-            { name: { equals: cleanName, mode: 'insensitive' } },
-          ],
-        },
-      });
+      // 1) Busca segura por ID ou Documento (evita puxar homônimo de outra turma ou PROFESSOR)
+      let userRecord: any = null;
 
-      if (!userRecord) {
-        const fallbackEmailDoc = cleanDoc || cleanName.toLowerCase().replace(/\s+/g, '.');
-        userRecord = await (this.prisma.user as any).create({
-          data: {
-            name: cleanName,
-            nickname: data.nickname ? data.nickname.trim() : cleanName.split(' ')[0],
-            document: cleanDoc || undefined,
-            email: `${fallbackEmailDoc}@aluno.myclasspluss.com`,
-            passwordHash: '$2b$10$DefaultStudentAutoRegisteredPasswordHash...',
-            role: 'ALUNO',
+      if (data.userId) {
+        userRecord = await this.prisma.user.findUnique({
+          where: { id: data.userId },
+        });
+      }
+
+      if (!userRecord && cleanDoc) {
+        userRecord = await this.prisma.user.findFirst({
+          where: {
+            OR: [
+              { document: { equals: cleanDoc, mode: 'insensitive' } },
+              { email: { equals: `${docLower}@aluno.myclasspluss.local`, mode: 'insensitive' } },
+              { email: { equals: `${docLower}@aluno.myclasspluss.com`, mode: 'insensitive' } },
+            ],
           },
         });
-      } else {
-        userRecord = await (this.prisma.user as any).update({
-          where: { id: userRecord.id },
-          data: {
-            name: cleanName,
-            nickname: data.nickname ? data.nickname.trim() : userRecord.nickname,
-            document: cleanDoc || userRecord.document,
+      }
+
+      // 2) Se não achou por ID/documento, procura aluno pré-matriculado na própria turma com o mesmo nome
+      if (!userRecord && foundClass) {
+        const preEnrolled = await this.prisma.enrollment.findFirst({
+          where: {
+            classId: foundClass.id,
+            user: {
+              role: 'ALUNO',
+              name: { equals: cleanName, mode: 'insensitive' },
+              ...(cleanDoc ? { document: null } : {}),
+            },
           },
-        }).catch(() => userRecord);
+          include: { user: true },
+        });
+        if (preEnrolled?.user) {
+          userRecord = preEnrolled.user;
+        }
+      }
+
+      // 3) Fallback para sessão aberta sem turma e sem documento
+      if (!userRecord && !foundClass && !cleanDoc) {
+        userRecord = await this.prisma.user.findFirst({
+          where: {
+            role: 'ALUNO',
+            name: { equals: cleanName, mode: 'insensitive' },
+          },
+        });
+      }
+
+      if (!userRecord) {
+        const baseEmailSlug = docLower || this.buildFallbackSlug(cleanName);
+        let candidateEmail = `${baseEmailSlug}@aluno.myclasspluss.com`;
+
+        try {
+          userRecord = await this.prisma.user.create({
+            data: {
+              name: cleanName,
+              nickname: cleanNickname,
+              document: cleanDoc || null,
+              email: candidateEmail,
+              passwordHash: '$2b$10$DefaultStudentAutoRegisteredPasswordHash...',
+              role: 'ALUNO',
+            },
+          });
+        } catch (error: any) {
+          if (error?.code === 'P2002') {
+            candidateEmail = `${baseEmailSlug}.${Date.now()}@aluno.myclasspluss.com`;
+            userRecord = await this.prisma.user.create({
+              data: {
+                name: cleanName,
+                nickname: cleanNickname,
+                document: null,
+                email: candidateEmail,
+                passwordHash: '$2b$10$DefaultStudentAutoRegisteredPasswordHash...',
+                role: 'ALUNO',
+              },
+            });
+          } else {
+            throw error;
+          }
+        }
+      } else if (userRecord.role === 'ALUNO') {
+        const updatePatch: any = {};
+        const currentFormatted = formatPersonName(userRecord.name) || userRecord.name;
+
+        if (cleanName !== 'Aluno' && cleanName !== userRecord.name) {
+          updatePatch.name = cleanName;
+        } else if (currentFormatted !== userRecord.name) {
+          updatePatch.name = currentFormatted;
+        }
+
+        if (cleanNickname && cleanNickname !== userRecord.nickname) {
+          updatePatch.nickname = cleanNickname;
+        }
+
+        if (cleanDoc && !userRecord.document) {
+          updatePatch.document = cleanDoc;
+        }
+
+        if (Object.keys(updatePatch).length > 0) {
+          userRecord = await this.prisma.user
+            .update({
+              where: { id: userRecord.id },
+              data: updatePatch,
+            })
+            .catch(() => userRecord);
+        }
       }
 
       const effectiveUserId = userRecord.id;
+      const effectiveName = formatPersonName(userRecord.name) || cleanName;
+      const effectiveNickname =
+        cleanNickname || formatPersonName(userRecord.nickname) || effectiveName.split(' ')[0];
+      const effectiveDocument = cleanDoc || userRecord.document || undefined;
 
       if (foundClass) {
-        await this.prisma.enrollment.upsert({
-          where: {
-            userId_classId: {
+        await this.prisma.enrollment
+          .upsert({
+            where: {
+              userId_classId: {
+                userId: effectiveUserId,
+                classId: foundClass.id,
+              },
+            },
+            create: {
               userId: effectiveUserId,
               classId: foundClass.id,
             },
-          },
-          create: {
-            userId: effectiveUserId,
-            classId: foundClass.id,
-          },
-          update: {},
-        }).catch(() => {});
+            update: {},
+          })
+          .catch(() => {});
       }
 
       for (const existingKey of Object.keys(room.students)) {
         const existingStudent = room.students[existingKey];
         if (
           existingStudent.userId === effectiveUserId ||
-          existingStudent.userName.toLowerCase() === cleanName.toLowerCase() ||
-          (cleanDoc && existingStudent.document === cleanDoc)
+          (effectiveDocument &&
+            existingStudent.document &&
+            existingStudent.document.toUpperCase() === effectiveDocument.toUpperCase()) ||
+          (!effectiveDocument &&
+            !existingStudent.document &&
+            existingStudent.userName.toLowerCase() === effectiveName.toLowerCase())
         ) {
           delete room.students[existingKey];
         }
@@ -375,9 +503,9 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
       room.students[effectiveUserId] = {
         userId: effectiveUserId,
-        userName: cleanName,
-        nickname: data.nickname ? data.nickname.trim() : (userRecord.nickname || cleanName.split(' ')[0]),
-        document: cleanDoc || userRecord.document || undefined,
+        userName: effectiveName,
+        nickname: effectiveNickname,
+        document: effectiveDocument,
         socketId: client.id,
         studentSessionId: data.studentSessionId || `session_${effectiveUserId}`,
         teamId: data.teamId || null,
@@ -388,9 +516,9 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       if (!room.scores[effectiveUserId]) {
         room.scores[effectiveUserId] = {
           userId: effectiveUserId,
-          userName: cleanName,
-          nickname: room.students[effectiveUserId].nickname,
-          document: cleanDoc || userRecord.document || undefined,
+          userName: effectiveName,
+          nickname: effectiveNickname,
+          document: effectiveDocument,
           score: 0,
           streak: 0,
           totalCorrect: 0,
@@ -401,9 +529,9 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
           teamColor: data.teamColor || null,
         };
       } else {
-        room.scores[effectiveUserId].userName = cleanName;
-        room.scores[effectiveUserId].nickname = room.students[effectiveUserId].nickname;
-        room.scores[effectiveUserId].document = cleanDoc || userRecord.document || undefined;
+        room.scores[effectiveUserId].userName = effectiveName;
+        room.scores[effectiveUserId].nickname = effectiveNickname;
+        room.scores[effectiveUserId].document = effectiveDocument;
       }
 
       // Entrega imediata e individual da avaliação em andamento (somente para o aluno atrasado)
@@ -457,7 +585,14 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
   // 2.5. AQUECIMENTO / CONTAGEM REGRESSIVA DE 8 SEGUNDOS ANTES DA AVALIAÇÃO FORMAL
   @SubscribeMessage('exam_warmup')
   async handleExamWarmup(
-    @MessageBody() data: { roomKey?: string; classId?: string; pinCode?: string; examTitle: string; seconds?: number },
+    @MessageBody()
+    data: {
+      roomKey?: string;
+      classId?: string;
+      pinCode?: string;
+      examTitle: string;
+      seconds?: number;
+    },
   ) {
     const rawKey = data.pinCode || data.roomKey || data.classId;
     if (!rawKey) return;
@@ -641,7 +776,12 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
 
     // Fallback: se matchingPairs veio vazio mas a questão é MATCHING e options possui itens
-    if ((!parsedMatchingPairs || parsedMatchingPairs.length === 0) && data.type === 'MATCHING' && data.options && data.options.length > 0) {
+    if (
+      (!parsedMatchingPairs || parsedMatchingPairs.length === 0) &&
+      data.type === 'MATCHING' &&
+      data.options &&
+      data.options.length > 0
+    ) {
       parsedMatchingPairs = data.options.map((opt: any, idx: number) => {
         if (opt.left && opt.right) {
           return { id: String(opt.id || idx + 1), left: opt.left, right: opt.right };
@@ -760,12 +900,10 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       room.answersHistory[uid] = {};
     }
 
-    // Registra votos clássicos
     if (data.selectedOptionIndex !== undefined && data.selectedOptionIndex !== null) {
       room.roundOptionVotes[uid] = Number(data.selectedOptionIndex);
     }
 
-    // Registra votos de múltipla seleção
     if (data.selectedOptionsIndexes && Array.isArray(data.selectedOptionsIndexes)) {
       room.roundMultiVotes[uid] = data.selectedOptionsIndexes;
     }
@@ -774,7 +912,6 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const currentQ = room.currentQuestionState;
 
     if (currentQ) {
-      // Validação de PUZZLE
       if (currentQ.type === 'PUZZLE') {
         const originalOptions = currentQ.originalOptions || currentQ.options || [];
         const correctTexts = originalOptions.map((o: any) => o.text.trim().toLowerCase());
@@ -785,10 +922,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         } else {
           isCorrect = false;
         }
-      }
-
-      // Validação de MULTI_SELECT
-      else if (currentQ.type === 'MULTI_SELECT') {
+      } else if (currentQ.type === 'MULTI_SELECT') {
         const targetIndexes = currentQ.correctIndexes || [];
         const studentIndexes = data.selectedOptionsIndexes || [];
 
@@ -797,10 +931,7 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         } else {
           isCorrect = false;
         }
-      }
-
-      // Validação de MATCHING
-      else if (currentQ.type === 'MATCHING') {
+      } else if (currentQ.type === 'MATCHING') {
         if (data.correctPairsCount !== undefined && data.totalPairsCount !== undefined) {
           isCorrect = data.correctPairsCount === data.totalPairsCount && data.totalPairsCount > 0;
         } else if (data.matchingPairsAnswer && currentQ.matchingPairs) {
@@ -815,10 +946,17 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     room.answersHistory[uid][qIndex] = isCorrect;
 
     if (!room.scores[uid]) {
+      const formattedName =
+        formatPersonName(data.userName) ||
+        formatPersonName(room.students[uid]?.userName) ||
+        'Aluno';
+      const formattedNickname =
+        formatPersonName(room.students[uid]?.nickname) || formattedName.split(' ')[0];
+
       room.scores[uid] = {
         userId: uid,
-        userName: data.userName || room.students[uid]?.userName || 'Aluno',
-        nickname: room.students[uid]?.nickname || 'Jogador',
+        userName: formattedName,
+        nickname: formattedNickname,
         document: room.students[uid]?.document,
         score: 0,
         streak: 0,
@@ -826,6 +964,8 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         lastRoundScore: 0,
         lastRoundCorrect: false,
         teamId: data.teamId || room.students[uid]?.teamId || null,
+        teamName: room.students[uid]?.teamName || null,
+        teamColor: room.students[uid]?.teamColor || null,
       };
     }
 
@@ -930,11 +1070,19 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const trueOption = rawOptions.find((o: any) => o.text?.trim().toLowerCase() === 'verdadeiro');
     const isTrueTheCorrectAnswer = Boolean(trueOption?.isCorrect);
 
-    const trueOptionIndex = rawOptions.findIndex((o: any) => o.text?.trim().toLowerCase() === 'verdadeiro');
-    const falseOptionIndex = rawOptions.findIndex((o: any) => o.text?.trim().toLowerCase() === 'falso');
+    const trueOptionIndex = rawOptions.findIndex(
+      (o: any) => o.text?.trim().toLowerCase() === 'verdadeiro',
+    );
+    const falseOptionIndex = rawOptions.findIndex(
+      (o: any) => o.text?.trim().toLowerCase() === 'falso',
+    );
 
-    const trueVoteCount = votes.filter((v) => v === (trueOptionIndex !== -1 ? trueOptionIndex : 0)).length;
-    const falseVoteCount = votes.filter((v) => v === (falseOptionIndex !== -1 ? falseOptionIndex : 1)).length;
+    const trueVoteCount = votes.filter(
+      (v) => v === (trueOptionIndex !== -1 ? trueOptionIndex : 0),
+    ).length;
+    const falseVoteCount = votes.filter(
+      (v) => v === (falseOptionIndex !== -1 ? falseOptionIndex : 1),
+    ).length;
 
     let activeSlider = room.currentQuestionState?.sliderConfig || null;
     if (typeof activeSlider === 'string') {
@@ -970,6 +1118,10 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     const totalQuestions = Number(data.totalQuestions) || currentQIndex + 1 || 1;
 
     const leaderboardPromises = Object.values(room.scores).map(async (s) => {
+      const formattedName = formatPersonName(s.userName) || s.userName;
+      const formattedNickname = formatPersonName(s.nickname) || formattedName.split(' ')[0];
+      const normalizedDoc = this.normalizeDocument(s.document);
+
       const rawUserHistory = room.answersHistory[s.userId] || {};
       const completeAnswersMatrix: { [questionIndex: number]: boolean } = {};
       let calculatedCorrectCount = 0;
@@ -994,12 +1146,19 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       if (quizId) {
         try {
           const effectiveClassId = room.classId || undefined;
-          const userRecord = await (this.prisma.user as any).findFirst({
+          const userRecord = await this.prisma.user.findFirst({
             where: {
               OR: [
                 { id: s.userId },
-                { document: s.document || undefined },
-                { name: { equals: s.userName, mode: 'insensitive' } },
+                ...(normalizedDoc
+                  ? [{ document: { equals: normalizedDoc, mode: 'insensitive' as const } }]
+                  : []),
+                {
+                  AND: [
+                    { role: 'ALUNO' },
+                    { name: { equals: formattedName, mode: 'insensitive' as const } },
+                  ],
+                },
               ],
             },
           });
@@ -1044,9 +1203,9 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
                 quizId,
                 classId: effectiveClassId,
                 userId: userRecord.id,
-                userName: s.userName,
-                nickname: s.nickname,
-                document: s.document,
+                userName: formattedName,
+                nickname: formattedNickname,
+                document: normalizedDoc || userRecord.document || undefined,
                 totalScore: calculatedGrade,
                 totalCorrect: calculatedCorrectCount,
                 totalQuestions,
@@ -1068,9 +1227,9 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
       return {
         rank: 1,
         userId: s.userId,
-        userName: s.userName,
-        nickname: s.nickname,
-        document: s.document,
+        userName: formattedName,
+        nickname: formattedNickname,
+        document: normalizedDoc || s.document,
         teamName: room.students[s.userId]?.teamName || s.teamName || null,
         teamColor: room.students[s.userId]?.teamColor || s.teamColor || null,
         score: s.score,
@@ -1086,7 +1245,10 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     });
 
     const leaderboard = await Promise.all(leaderboardPromises);
-    leaderboard.sort((a, b) => b.score - a.score);
+    leaderboard.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return ptBrCollator.compare(a.userName, b.userName);
+    });
     leaderboard.forEach((item, index) => {
       item.rank = index + 1;
     });
@@ -1124,40 +1286,47 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
 
     for (const student of Object.values(room.students)) {
-      if (student.document) {
-        const user = await (this.prisma.user as any).findFirst({
-          where: {
-            OR: [
-              { document: student.document },
-              { email: `${student.document}@aluno.myclasspluss.com` },
-            ],
-          },
-        });
+      const cleanDoc = this.normalizeDocument(student.document);
+      const docLower = cleanDoc ? cleanDoc.toLowerCase() : null;
 
-        if (user) {
-          await this.prisma.enrollment.upsert({
-            where: {
-              userId_classId: {
-                userId: user.id,
-                classId: data.classId,
-              },
-            },
-            create: {
+      const user = await this.prisma.user.findFirst({
+        where: {
+          OR: [
+            ...(student.userId ? [{ id: student.userId }] : []),
+            ...(cleanDoc
+              ? [
+                  { document: { equals: cleanDoc, mode: 'insensitive' as const } },
+                  { email: { equals: `${docLower}@aluno.myclasspluss.local`, mode: 'insensitive' as const } },
+                  { email: { equals: `${docLower}@aluno.myclasspluss.com`, mode: 'insensitive' as const } },
+                ]
+              : []),
+          ],
+        },
+      });
+
+      if (user) {
+        await this.prisma.enrollment.upsert({
+          where: {
+            userId_classId: {
               userId: user.id,
               classId: data.classId,
             },
-            update: {},
-          });
+          },
+          create: {
+            userId: user.id,
+            classId: data.classId,
+          },
+          update: {},
+        });
 
-          if (room.quizId) {
-            await (this.prisma.examSubmission as any).updateMany({
-              where: {
-                quizId: room.quizId,
-                userId: user.id,
-              },
-              data: { classId: data.classId },
-            });
-          }
+        if (room.quizId) {
+          await (this.prisma.examSubmission as any).updateMany({
+            where: {
+              quizId: room.quizId,
+              userId: user.id,
+            },
+            data: { classId: data.classId },
+          });
         }
       }
     }
@@ -1186,11 +1355,19 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
     const room = this.getOrCreateRoom(key);
     room.isTeamMode = data.isTeamMode;
-    room.teams = data.teams || [];
+    room.teams = (data.teams || []).map((t) => ({
+      ...t,
+      name: String(t.name || '').trim(),
+    }));
 
     if (data.isTeamMode && data.autoAssign && room.teams.length > 0) {
-      const studentKeys = Object.keys(room.students);
-      studentKeys.forEach((uid, idx) => {
+      const sortedStudents = sortAlphabeticallyPtBr(
+        Object.values(room.students),
+        (s) => s.userName,
+      );
+
+      sortedStudents.forEach((student, idx) => {
+        const uid = student.userId;
         const team = room.teams[idx % room.teams.length];
         room.students[uid].teamId = team.id;
         room.students[uid].teamName = team.name;
@@ -1233,8 +1410,10 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
     Object.keys(room.students).forEach((uid) => {
       room.scores[uid] = {
         userId: uid,
-        userName: room.students[uid].userName,
-        nickname: room.students[uid].nickname,
+        userName: formatPersonName(room.students[uid].userName) || room.students[uid].userName,
+        nickname:
+          formatPersonName(room.students[uid].nickname) ||
+          room.students[uid].userName.split(' ')[0],
         document: room.students[uid].document,
         score: 0,
         streak: 0,
@@ -1242,6 +1421,8 @@ export class SessionGateway implements OnGatewayConnection, OnGatewayDisconnect 
         lastRoundScore: 0,
         lastRoundCorrect: false,
         teamId: room.students[uid].teamId || null,
+        teamName: room.students[uid].teamName || null,
+        teamColor: room.students[uid].teamColor || null,
       };
     });
 

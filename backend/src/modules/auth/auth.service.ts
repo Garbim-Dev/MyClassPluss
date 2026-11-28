@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../../prisma/prisma.service';
+import { formatPersonName } from '../../common/utils/text-format.util';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import * as nodemailer from 'nodemailer';
@@ -17,6 +18,18 @@ export class AuthService {
     private readonly jwtService: JwtService,
   ) {}
 
+  private normalizeEmail(email?: string): string | null {
+    const clean = String(email || '').trim().toLowerCase();
+    return clean.includes('@') ? clean : null;
+  }
+
+  private normalizeDocument(doc?: string): string | null {
+    const raw = String(doc || '').trim();
+    if (!raw || raw.includes('@')) return null;
+    const clean = raw.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    return clean.length > 0 ? clean : null;
+  }
+
   async registerTeacher(body: { name: string; email: string; password: string }) {
     const { name, email, password } = body;
 
@@ -25,7 +38,11 @@ export class AuthService {
     }
 
     const cleanEmail = email.toLowerCase().trim();
-    const cleanName = name.trim();
+    const cleanName = formatPersonName(name);
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe um nome válido.');
+    }
 
     // ⚡ Verificação insensível a maiúsculas/minúsculas para blindar contra duplicidade
     const existingUser = await this.prisma.user.findFirst({
@@ -35,32 +52,49 @@ export class AuthService {
     });
 
     if (existingUser) {
-      throw new ConflictException('Já existe um usuário cadastrado com este e-mail. Utilize a tela de Login.');
+      throw new ConflictException(
+        'Já existe um usuário cadastrado com este e-mail. Utilize a tela de Login.',
+      );
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
 
-    const user = await this.prisma.user.create({
-      data: {
-        name: cleanName,
-        email: cleanEmail,
-        passwordHash,
-        role: 'PROFESSOR',
-      },
-    });
+    try {
+      const user = await this.prisma.user.create({
+        data: {
+          name: cleanName,
+          email: cleanEmail,
+          passwordHash,
+          role: 'PROFESSOR',
+        },
+      });
 
-    const payload = { sub: user.id, id: user.id, email: user.email, name: user.name, role: user.role };
-    const token = this.jwtService.sign(payload);
-
-    return {
-      token,
-      user: {
+      const payload = {
+        sub: user.id,
         id: user.id,
-        name: user.name,
         email: user.email,
+        name: user.name,
         role: user.role,
-      },
-    };
+      };
+      const token = this.jwtService.sign(payload);
+
+      return {
+        token,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+        },
+      };
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(
+          'Já existe um usuário cadastrado com este e-mail. Utilize a tela de Login.',
+        );
+      }
+      throw error;
+    }
   }
 
   async login(body: any) {
@@ -81,7 +115,9 @@ export class AuthService {
     });
 
     if (!matchingUsers || matchingUsers.length === 0) {
-      throw new UnauthorizedException('E-mail não cadastrado. Clique na aba "Criar Conta" para se registrar.');
+      throw new UnauthorizedException(
+        'E-mail não cadastrado. Clique na aba "Criar Conta" para se registrar.',
+      );
     }
 
     // ⚡ Se houver contas duplicadas, localiza qual delas possui turmas ou instituições vinculadas
@@ -114,7 +150,6 @@ export class AuthService {
         if (altUser.id !== user.id && altUser.passwordHash) {
           const altMatch = await bcrypt.compare(password, altUser.passwordHash);
           if (altMatch) {
-            // Sincroniza o hash na conta principal com os dados
             await this.prisma.user.update({
               where: { id: user.id },
               data: { passwordHash: altUser.passwordHash },
@@ -130,14 +165,29 @@ export class AuthService {
       throw new UnauthorizedException('Senha incorreta.');
     }
 
-    const payload = { sub: user.id, id: user.id, email: user.email, name: user.name, role: user.role };
+    // Padroniza o nome salvo caso ainda esteja em caixa antiga
+    const formattedName = formatPersonName(user.name) || user.name;
+    if (formattedName !== user.name) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { name: formattedName },
+      });
+    }
+
+    const payload = {
+      sub: user.id,
+      id: user.id,
+      email: user.email,
+      name: formattedName,
+      role: user.role,
+    };
     const token = this.jwtService.sign(payload);
 
     return {
       token,
       user: {
         id: user.id,
-        name: user.name,
+        name: formattedName,
         email: user.email,
         role: user.role,
       },
@@ -155,8 +205,12 @@ export class AuthService {
     });
 
     if (!user) {
-      return { message: 'Se o e-mail estiver cadastrado, você receberá as instruções de recuperação.' };
+      return {
+        message: 'Se o e-mail estiver cadastrado, você receberá as instruções de recuperação.',
+      };
     }
+
+    const displayName = formatPersonName(user.name) || user.name;
 
     // 1. Gera um token criptográfico seguro e validade de 1 hora
     const resetToken = crypto.randomBytes(32).toString('hex');
@@ -164,13 +218,14 @@ export class AuthService {
 
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { 
+      data: {
         resetPasswordToken: resetToken,
         resetPasswordExpire: resetExpire,
       },
     });
 
-    const resetLink = `http://localhost:5173/reset-password?token=${resetToken}`;
+    const frontendBaseUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+    const resetLink = `${frontendBaseUrl}/reset-password?token=${resetToken}`;
 
     // 2. Configuração do Transporter do Nodemailer
     const transporter = nodemailer.createTransport({
@@ -193,7 +248,7 @@ export class AuthService {
           <p style="text-align: center; color: #94a3b8; font-size: 13px; margin-top: 0;">Gestão Acadêmica & Plataforma de Aulas</p>
 
           <div style="background-color: #0f172a; border: 1px solid #1e293b; padding: 20px; border-radius: 12px; margin: 20px 0; text-align: center;">
-            <p style="color: #e2e8f0; font-size: 14px; margin: 0 0 10px 0;">Olá, <strong>${user.name}</strong>!</p>
+            <p style="color: #e2e8f0; font-size: 14px; margin: 0 0 10px 0;">Olá, <strong>${displayName}</strong>!</p>
             <p style="color: #94a3b8; font-size: 12px; margin: 0 0 20px 0;">Você solicitou a redefinição da sua senha. Clique no botão abaixo para criar uma nova credencial de acesso:</p>
 
             <a href="${resetLink}" style="display: inline-block; background-color: #2563eb; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px; margin-bottom: 10px;">
@@ -218,7 +273,7 @@ export class AuthService {
       } else {
         console.log(`\n======================================================`);
         console.log(`[MyClassPluss MOCK E-MAIL] SMTP não configurado no .env`);
-        console.log(`Destinatário: ${cleanEmail} (${user.name})`);
+        console.log(`Destinatário: ${cleanEmail} (${displayName})`);
         console.log(`Link de Redefinição: ${resetLink}`);
         console.log(`======================================================\n`);
       }
@@ -253,7 +308,7 @@ export class AuthService {
 
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { 
+      data: {
         passwordHash,
         resetPasswordToken: null,
         resetPasswordExpire: null,
@@ -263,10 +318,11 @@ export class AuthService {
     return { message: 'Senha redefinida com sucesso! Faça login com a nova senha.' };
   }
 
+  // ⚡ Entrada e Cadastro Rápido de Alunos (PIN / QR Code) com formatação e trava anti-duplicidade
   async studentJoin(data: {
     name?: string;
     nickname?: string;
-    email: string;
+    email?: string;
     document?: string;
     password?: string;
     classId?: string;
@@ -275,67 +331,150 @@ export class AuthService {
   }) {
     const { name, nickname, email, document, password, classId, isNewStudent } = data;
 
-    if (!email && !document) {
+    const cleanEmail = this.normalizeEmail(email);
+    const cleanDoc = this.normalizeDocument(document) || this.normalizeDocument(email);
+
+    if (!cleanEmail && !cleanDoc) {
       throw new BadRequestException('Matrícula/CPF ou E-mail são obrigatórios.');
     }
 
-    // ⚡ Higienização rigorosa da Matrícula/CPF ou E-mail
-    const rawDoc = (document || email).trim().replace(/[.\-\/\s]/g, '');
-    const cleanKey = email?.includes('@') ? email.toLowerCase().trim() : rawDoc.toLowerCase();
-    const userEmailKey = cleanKey.includes('@') ? cleanKey : `${cleanKey}@aluno.myclasspluss.local`;
+    const formattedInputName = formatPersonName(name);
+    const formattedInputNickname = formatPersonName(nickname);
+    const docLower = cleanDoc ? cleanDoc.toLowerCase() : null;
+
+    const cleanKey = cleanEmail || docLower || '';
+    const userEmailKey = cleanEmail || `${docLower}@aluno.myclasspluss.local`;
+    const legacyEmailKey = docLower ? `${docLower}@aluno.myclasspluss.com` : null;
 
     const pass = password || '123456';
 
-    // 1. Busca se o usuário já existe por documento, e-mail padrão ou local
-    let user = await (this.prisma.user as any).findFirst({
-      where: {
-        OR: [
-          ...(rawDoc ? [{ document: rawDoc }] : []),
-          { email: { equals: userEmailKey, mode: 'insensitive' } },
-          { email: { equals: cleanKey, mode: 'insensitive' } },
-        ],
-      },
-    });
+    // Resolve a turma antecipadamente (aceita UUID ou código da turma)
+    let resolvedClassId: string | null = null;
+    if (classId && String(classId).trim() !== '') {
+      const targetClass = await this.prisma.class.findFirst({
+        where: {
+          OR: [{ id: classId.trim() }, { code: classId.trim() }],
+        },
+        select: { id: true },
+      });
+      if (targetClass) {
+        resolvedClassId = targetClass.id;
+      }
+    }
+
+    // 1. Busca usuário existente por documento e/ou e-mail (incluindo domínios internos antigos e atuais)
+    const [userByDoc, userByEmail] = await Promise.all([
+      cleanDoc
+        ? this.prisma.user.findFirst({
+            where: {
+              OR: [
+                { document: { equals: cleanDoc, mode: 'insensitive' } },
+                { email: { equals: `${docLower}@aluno.myclasspluss.local`, mode: 'insensitive' } },
+                ...(legacyEmailKey
+                  ? [{ email: { equals: legacyEmailKey, mode: 'insensitive' as const } }]
+                  : []),
+              ],
+            },
+          })
+        : Promise.resolve(null),
+      cleanEmail
+        ? this.prisma.user.findFirst({
+            where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (userByDoc && userByEmail && userByDoc.id !== userByEmail.id) {
+      throw new ConflictException(
+        `Conflito de cadastro: o documento pertence a "${formatPersonName(userByDoc.name)}" e o e-mail pertence a "${formatPersonName(userByEmail.name)}".`,
+      );
+    }
+
+    let user: any = userByDoc || userByEmail;
+
+    if (user && user.role === 'PROFESSOR') {
+      throw new ConflictException(
+        'Este e-mail ou documento pertence a uma conta de professor. Use o acesso docente.',
+      );
+    }
 
     if (isNewStudent) {
       // CADASTRO DE NOVO ALUNO
-      if (!name || !name.trim()) {
+      if (!formattedInputName) {
         throw new BadRequestException('Nome completo é obrigatório para o cadastro.');
       }
-      
+
+      const finalNickname = formattedInputNickname || formattedInputName.split(' ')[0];
       const passwordHash = await bcrypt.hash(pass, 10);
 
-      if (!user) {
-        user = await (this.prisma.user as any).create({
-          data: {
-            name: name.trim(),
-            nickname: nickname?.trim() || name.trim().split(' ')[0],
-            document: rawDoc || undefined,
-            email: userEmailKey,
-            passwordHash,
-            role: 'ALUNO',
+      // Se o professor já pré-matriculou o aluno na turma apenas pelo nome (sem documento), reaproveita o registro
+      if (!user && resolvedClassId) {
+        const preEnrolled = await this.prisma.enrollment.findFirst({
+          where: {
+            classId: resolvedClassId,
+            user: {
+              role: 'ALUNO',
+              name: { equals: formattedInputName, mode: 'insensitive' },
+              document: null,
+            },
           },
+          include: { user: true },
         });
-      } else {
-        // Se já existe, atualiza nome e apelido se necessário
-        user = await (this.prisma.user as any).update({
-          where: { id: user.id },
-          data: {
-            name: name.trim(),
-            nickname: nickname?.trim() || user.nickname || name.trim().split(' ')[0],
-            document: rawDoc || user.document,
-          },
-        });
+
+        if (preEnrolled?.user) {
+          user = preEnrolled.user;
+        }
+      }
+
+      try {
+        if (!user) {
+          user = await this.prisma.user.create({
+            data: {
+              name: formattedInputName,
+              nickname: finalNickname,
+              document: cleanDoc || null,
+              email: userEmailKey,
+              passwordHash,
+              role: 'ALUNO',
+            },
+          });
+        } else {
+          const updateData: any = {
+            name: formattedInputName,
+            nickname: finalNickname || formatPersonName(user.nickname) || formattedInputName.split(' ')[0],
+          };
+
+          if (cleanDoc && !user.document) {
+            updateData.document = cleanDoc;
+          }
+          if (cleanEmail && (!user.email || user.email.endsWith('.local') || user.email.includes('@aluno.myclasspluss.com'))) {
+            updateData.email = cleanEmail;
+          }
+          if (!user.passwordHash) {
+            updateData.passwordHash = passwordHash;
+          }
+
+          user = await this.prisma.user.update({
+            where: { id: user.id },
+            data: updateData,
+          });
+        }
+      } catch (error: any) {
+        if (error?.code === 'P2002') {
+          throw new ConflictException(
+            'Já existe um aluno cadastrado com este documento ou e-mail.',
+          );
+        }
+        throw error;
       }
     } else {
       // LOGIN DE ALUNO JÁ CADASTRADO
       if (!user) {
         throw new UnauthorizedException(
-          'Matrícula/CPF não encontrado. Preencha seus dados para entrar na atividade.'
+          'Matrícula/CPF não encontrado. Preencha seus dados para entrar na atividade.',
         );
       }
 
-      // Validação de senha defensiva
       let isMatch = false;
       if (user.passwordHash) {
         isMatch = await bcrypt.compare(pass, user.passwordHash);
@@ -351,51 +490,65 @@ export class AuthService {
         throw new UnauthorizedException('Senha incorreta.');
       }
 
-      // Atualiza o nome caso tenha sido informado com formato mais completo
-      if (name && name.trim().length > user.name.length) {
-        user = await (this.prisma.user as any).update({
+      // Padroniza nome/apelido do aluno no banco e completa nome mais completo se enviado
+      const currentFormattedName = formatPersonName(user.name) || user.name;
+      const nextName =
+        formattedInputName && formattedInputName.length > currentFormattedName.length
+          ? formattedInputName
+          : currentFormattedName;
+      const nextNickname =
+        formattedInputNickname ||
+        formatPersonName(user.nickname) ||
+        nextName.split(' ')[0];
+
+      const patch: any = {};
+      if (nextName !== user.name) patch.name = nextName;
+      if (nextNickname !== user.nickname) patch.nickname = nextNickname;
+      if (cleanDoc && !user.document) patch.document = cleanDoc;
+
+      if (Object.keys(patch).length > 0) {
+        user = await this.prisma.user.update({
           where: { id: user.id },
-          data: { name: name.trim() },
+          data: patch,
         });
       }
     }
 
-    // 2. Garante o vínculo na turma caso um classId tenha sido fornecido
-    if (classId) {
-      const classExists = await this.prisma.class.findUnique({
-        where: { id: classId },
-      });
-
-      if (classExists) {
-        const existingEnrollment = await this.prisma.enrollment.findUnique({
-          where: {
-            userId_classId: {
-              userId: user.id,
-              classId,
-            },
+    // 2. Garante o vínculo na turma sem risco de erro por clique duplo
+    if (resolvedClassId) {
+      await this.prisma.enrollment.upsert({
+        where: {
+          userId_classId: {
+            userId: user.id,
+            classId: resolvedClassId,
           },
-        });
-
-        if (!existingEnrollment) {
-          await this.prisma.enrollment.create({
-            data: {
-              userId: user.id,
-              classId,
-            },
-          });
-        }
-      }
+        },
+        update: {},
+        create: {
+          userId: user.id,
+          classId: resolvedClassId,
+        },
+      });
     }
 
-    const payload = { sub: user.id, id: user.id, email: user.email, name: user.name, role: user.role };
+    const finalName = formatPersonName(user.name) || user.name;
+    const finalNickname = formatPersonName(user.nickname) || finalName.split(' ')[0];
+
+    const payload = {
+      sub: user.id,
+      id: user.id,
+      email: user.email,
+      name: finalName,
+      role: user.role,
+    };
     const token = this.jwtService.sign(payload);
 
     return {
       token,
       user: {
         id: user.id,
-        name: user.name,
-        nickname: user.nickname || user.name,
+        name: finalName,
+        nickname: finalNickname,
         document: user.document,
         email: cleanKey,
         role: user.role,

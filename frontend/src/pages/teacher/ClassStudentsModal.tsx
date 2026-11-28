@@ -1,15 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../../services/api';
+import {
+  formatPersonName,
+  formatAcademicTitle,
+  sortAlphabeticallyPtBr,
+} from '../../utils/formatters';
 import { EnrollmentChoiceModal } from './EnrollmentChoiceModal';
 import { LiveQrEnrollmentModal } from './LiveQrEnrollmentModal';
-import { 
-  X, 
-  Users, 
-  UserPlus, 
-  Trash2, 
-  Edit3, 
-  Loader2, 
-  CheckCircle2, 
+import {
+  X,
+  Users,
+  UserPlus,
+  Trash2,
+  Edit3,
+  Loader2,
+  CheckCircle2,
   AlertCircle,
   User,
   Save,
@@ -26,6 +31,21 @@ interface ClassStudentsModalProps {
   onStudentEnrolled?: () => void;
   onStudentRemoved?: () => void;
 }
+
+const normalizeDocumentInput = (value: string): string =>
+  String(value || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+
+const isSyntheticStudentEmail = (email?: string | null): boolean => {
+  if (!email) return true;
+  const lower = email.trim().toLowerCase();
+  return (
+    lower.endsWith('@aluno.myclasspluss.com') ||
+    lower.endsWith('@aluno.myclasspluss.local')
+  );
+};
 
 export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
   isOpen,
@@ -47,85 +67,106 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
   const [showManualForm, setShowManualForm] = useState(false);
 
   // Estados do Formulário Manual Padronizados com o StudentJoin.tsx
-  const [editingEnrollmentId, setEditingEnrollmentId] = useState<string | null>(null);
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [editingOriginalEmail, setEditingOriginalEmail] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [nickname, setNickname] = useState('');
   const [document, setDocument] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
 
-  const fetchStudents = async () => {
+  const resetForm = useCallback(() => {
+    setEditingStudentId(null);
+    setEditingOriginalEmail(null);
+    setName('');
+    setNickname('');
+    setDocument('');
+    setFormError('');
+  }, []);
+
+  const fetchStudents = useCallback(async () => {
     if (!classId) return;
     try {
       setLoading(true);
       setError('');
       const res = await api.get(`/academic/classes/${classId}/students`);
-      
-      const sortedStudents = (res.data || []).sort((a: any, b: any) => 
-        (a.name || '').localeCompare(b.name || '', 'pt-BR', { sensitivity: 'accent' })
-      );
 
-      setStudents(sortedStudents);
+      const normalized = (res.data || []).map((st: any) => {
+        const formattedName = formatPersonName(st.name) || 'Aluno';
+        const formattedNick =
+          formatPersonName(st.nickname) || formattedName.split(' ')[0] || 'Aluno';
+
+        return {
+          ...st,
+          name: formattedName,
+          nickname: formattedNick,
+        };
+      });
+
+      setStudents(sortAlphabeticallyPtBr(normalized, (s: any) => s.name));
     } catch (err) {
       setError('Erro ao carregar a lista de alunos.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [classId]);
 
   useEffect(() => {
     if (isOpen && classId) {
       fetchStudents();
       resetForm();
+      setError('');
+      setSuccessMsg('');
       setShowManualForm(false);
     }
-  }, [isOpen, classId]);
+  }, [isOpen, classId, fetchStudents, resetForm]);
 
   if (!isOpen) return null;
 
-  const resetForm = () => {
-    setEditingEnrollmentId(null);
-    setEditingStudentId(null);
-    setName('');
-    setNickname('');
-    setDocument('');
-  };
-
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!classId) return;
+    if (!classId || submitting) return;
 
-    const cleanFullName = name.trim();
-    const cleanNick = (nickname.trim() || cleanFullName.split(' ')[0] || 'Aluno').trim();
-    const cleanDoc = document.trim().replace(/\D/g, '') || document.trim();
+    setFormError('');
+    setError('');
+
+    const cleanFullName = formatPersonName(name);
+    const cleanNick = formatPersonName(nickname) || cleanFullName.split(' ')[0] || 'Aluno';
+    const cleanDoc = normalizeDocumentInput(document);
+
+    setName(cleanFullName);
+    setNickname(cleanNick);
 
     if (!cleanFullName) {
-      setError('Nome Completo é obrigatório.');
+      setFormError('Nome Completo é obrigatório.');
       return;
     }
 
-    if (!cleanDoc) {
-      setError('CPF ou Matrícula é obrigatório.');
+    if (!cleanDoc || cleanDoc.length < 3) {
+      setFormError('Informe um CPF ou Matrícula válido (mínimo de 3 caracteres).');
       return;
     }
 
     setSubmitting(true);
-    setError('');
 
-    // Gera o e-mail padronizado e a senha padrão idênticos ao fluxo do StudentJoin
-    const syntheticEmail = `${cleanDoc}@aluno.myclasspluss.com`;
+    // Gera o e-mail padronizado idêntico ao fluxo do StudentJoin
+    const syntheticEmail = `${cleanDoc.toLowerCase()}@aluno.myclasspluss.com`;
 
     try {
       if (editingStudentId) {
-        await api.put(`/academic/students/${editingStudentId}`, { 
+        const emailToSend = isSyntheticStudentEmail(editingOriginalEmail)
+          ? syntheticEmail
+          : editingOriginalEmail || syntheticEmail;
+
+        await api.put(`/academic/students/${editingStudentId}`, {
           name: cleanFullName,
           nickname: cleanNick,
           document: cleanDoc,
-          email: syntheticEmail,
+          email: emailToSend,
         });
         setSuccessMsg('Dados do aluno atualizados com sucesso!');
       } else {
-        await api.post(`/academic/classes/${classId}/students`, { 
+        await api.post(`/academic/classes/${classId}/students`, {
           name: cleanFullName,
           nickname: cleanNick,
           document: cleanDoc,
@@ -139,21 +180,35 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
 
       resetForm();
       setShowManualForm(false);
-      fetchStudents();
+      await fetchStudents();
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Erro ao salvar aluno.');
+      const rawMsg = err?.response?.data?.message;
+      const message = Array.isArray(rawMsg)
+        ? rawMsg.join(' ')
+        : rawMsg || 'Erro ao salvar aluno.';
+      setFormError(message);
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleStartEdit = (st: any) => {
-    setEditingEnrollmentId(st.enrollmentId);
+    const formattedName = formatPersonName(st.name);
+    const formattedNick = formatPersonName(st.nickname) || formattedName.split(' ')[0] || '';
+    const existingDoc =
+      st.document ||
+      st.enrollmentNumber ||
+      st.registration ||
+      (st.email && isSyntheticStudentEmail(st.email) ? st.email.split('@')[0] : '');
+
     setEditingStudentId(st.studentId || st.id || st.userId);
-    setName(st.name || '');
-    setNickname(st.nickname || st.name?.split(' ')[0] || '');
-    setDocument(st.document || st.enrollmentNumber || st.registration || (st.email ? st.email.split('@')[0] : ''));
+    setEditingOriginalEmail(st.email || null);
+    setName(formattedName);
+    setNickname(formattedNick);
+    setDocument(existingDoc ? String(existingDoc).toUpperCase() : '');
+    setFormError('');
+    setError('');
     setShowManualForm(true);
   };
 
@@ -161,21 +216,28 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
     if (!window.confirm('Tem certeza que deseja remover este aluno da turma?')) return;
 
     try {
+      setError('');
       await api.delete(`/academic/enrollments/${enrollmentId}`);
       setSuccessMsg('Aluno removido da turma com sucesso!');
       if (onStudentRemoved) onStudentRemoved();
-      fetchStudents();
+      await fetchStudents();
       setTimeout(() => setSuccessMsg(''), 3000);
-    } catch (err) {
-      setError('Erro ao remover aluno.');
+    } catch (err: any) {
+      const rawMsg = err?.response?.data?.message;
+      const message = Array.isArray(rawMsg)
+        ? rawMsg.join(' ')
+        : rawMsg || 'Erro ao remover aluno.';
+      setError(message);
     }
   };
+
+  const previewDoc = normalizeDocumentInput(document).toLowerCase();
+  const formattedCourseName = formatAcademicTitle(courseName);
 
   return (
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fade-in font-sans">
         <div className="bg-[#0b1120] border border-slate-800 rounded-3xl p-6 sm:p-8 max-w-3xl w-full space-y-6 shadow-2xl relative max-h-[92vh] overflow-y-auto text-slate-100">
-          
           <button
             type="button"
             onClick={onClose}
@@ -192,7 +254,8 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                 <span>Gerenciamento de Alunos</span>
               </h3>
               <p className="text-xs text-slate-400">
-                Turma: <strong className="text-indigo-400 font-mono">{classCode}</strong> • {courseName}
+                Turma: <strong className="text-indigo-400 font-mono">{classCode}</strong> •{' '}
+                {formattedCourseName}
               </p>
             </div>
 
@@ -224,11 +287,16 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
           {/* ⚡ FORMULÁRIO DE CADASTRO / EDIÇÃO MANUAL (PADRÃO STUDENTJOIN) */}
           {/* ========================================================================= */}
           {showManualForm && (
-            <form onSubmit={handleSaveStudent} className="bg-[#0f172a] border border-slate-800 p-5 rounded-2xl space-y-4 animate-fade-in">
+            <form
+              onSubmit={handleSaveStudent}
+              className="bg-[#0f172a] border border-slate-800 p-5 rounded-2xl space-y-4 animate-fade-in"
+            >
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-black uppercase tracking-wide text-slate-200 flex items-center gap-1.5">
                   <UserPlus className="w-4 h-4 text-emerald-400" />
-                  <span>{editingStudentId ? 'Editar Dados do Aluno' : 'Matrícula Manual de Aluno'}</span>
+                  <span>
+                    {editingStudentId ? 'Editar Dados do Aluno' : 'Matrícula Manual de Aluno'}
+                  </span>
                 </h4>
                 <button
                   type="button"
@@ -241,6 +309,13 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                   Fechar Formulário
                 </button>
               </div>
+
+              {formError && (
+                <div className="p-3.5 bg-red-950/60 border border-red-700/80 rounded-2xl flex items-center gap-2.5 text-red-200 text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                  <span>{formError}</span>
+                </div>
+              )}
 
               <div className="space-y-3">
                 {/* 1. Nome Completo Oficial */}
@@ -255,7 +330,11 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                       required
                       placeholder="Ex: Carlos Eduardo de Oliveira"
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
+                      onChange={(e) => {
+                        setName(e.target.value);
+                        if (formError) setFormError('');
+                      }}
+                      onBlur={() => setName((prev) => formatPersonName(prev))}
                       className="w-full bg-[#0b1120] border border-slate-800 focus:border-indigo-500 rounded-xl pl-9 pr-4 py-2 text-xs text-white focus:outline-none transition-colors"
                     />
                   </div>
@@ -273,7 +352,11 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                       required
                       placeholder="Ex: Cadu, Edu, Relâmpago"
                       value={nickname}
-                      onChange={(e) => setNickname(e.target.value)}
+                      onChange={(e) => {
+                        setNickname(e.target.value);
+                        if (formError) setFormError('');
+                      }}
+                      onBlur={() => setNickname((prev) => formatPersonName(prev))}
                       className="w-full bg-[#0b1120] border border-slate-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none font-bold"
                     />
                   </div>
@@ -287,9 +370,12 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                     <input
                       type="text"
                       required
-                      placeholder="Ex: 0023419 ou 000.000.000-00"
+                      placeholder="Ex: MAT-84920 ou 000.000.000-00"
                       value={document}
-                      onChange={(e) => setDocument(e.target.value)}
+                      onChange={(e) => {
+                        setDocument(e.target.value.toUpperCase());
+                        if (formError) setFormError('');
+                      }}
                       className="w-full bg-[#0b1120] border border-slate-800 focus:border-indigo-500 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none font-mono"
                     />
                   </div>
@@ -297,22 +383,34 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
               </div>
 
               <span className="text-[10px] text-slate-500 block">
-                O e-mail de serviço institucional ({document ? `${document.replace(/\D/g, '') || document}@aluno.myclasspluss.com` : 'documento@aluno.myclasspluss.com'}) é sintetizado automaticamente.
+                {editingStudentId && !isSyntheticStudentEmail(editingOriginalEmail)
+                  ? `E-mail institucional/pessoal preservado: ${editingOriginalEmail}`
+                  : `O e-mail de serviço institucional (${
+                      previewDoc
+                        ? `${previewDoc}@aluno.myclasspluss.com`
+                        : 'documento@aluno.myclasspluss.com'
+                    }) é sintetizado automaticamente.`}
               </span>
 
               <button
                 type="submit"
                 disabled={submitting}
                 className={`w-full font-bold py-2.5 rounded-xl text-xs transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 text-white ${
-                  editingStudentId ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                  editingStudentId
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : 'bg-emerald-600 hover:bg-emerald-500'
                 }`}
               >
                 {submitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : editingStudentId ? (
-                  <><Save className="w-4 h-4" /> Salvar Alterações</>
+                  <>
+                    <Save className="w-4 h-4" /> Salvar Alterações
+                  </>
                 ) : (
-                  <><UserPlus className="w-4 h-4" /> Confirmar Matrícula Manual</>
+                  <>
+                    <UserPlus className="w-4 h-4" /> Confirmar Matrícula Manual
+                  </>
                 )}
               </button>
             </form>
@@ -325,7 +423,7 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                 Alunos Matriculados ({students.length})
               </h4>
               <span className="text-[11px] text-slate-500 italic">
-                Atualização instantânea
+                Ordem alfabética • Atualização instantânea
               </span>
             </div>
 
@@ -338,38 +436,53 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
                 <div className="w-10 h-10 bg-slate-800/50 text-slate-500 rounded-full flex items-center justify-center mx-auto">
                   <Users className="w-5 h-5" />
                 </div>
-                <p className="text-sm font-bold text-slate-300">Nenhum aluno matriculado nesta turma ainda.</p>
+                <p className="text-sm font-bold text-slate-300">
+                  Nenhum aluno matriculado nesta turma ainda.
+                </p>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Clique em <strong>"Matricular Aluno"</strong> acima para cadastrar manualmente ou abrir o QR Code interativo.
+                  Clique em <strong>"Matricular Aluno"</strong> acima para cadastrar manualmente ou
+                  abrir o QR Code interativo.
                 </p>
               </div>
             ) : (
               <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                {students.map((st) => {
-                  const displayDoc = st.document || st.enrollmentNumber || st.registration || (st.email ? st.email.split('@')[0] : 'S/N');
+                {students.map((st, idx) => {
+                  const displayDoc =
+                    st.document ||
+                    st.enrollmentNumber ||
+                    st.registration ||
+                    (st.email ? st.email.split('@')[0] : 'S/N');
                   const displayNick = st.nickname || st.name?.split(' ')[0] || 'Aluno';
 
                   return (
-                    <div 
+                    <div
                       key={st.enrollmentId}
                       className="bg-[#0f172a] border border-slate-800/80 p-3 rounded-xl flex items-center justify-between text-xs hover:border-slate-700 transition-colors"
                     >
-                      <div className="space-y-0.5 truncate pr-2">
-                        <div className="flex items-center gap-2">
-                          <p className="font-bold text-white truncate">{st.name}</p>
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300">
-                            {displayNick}
-                          </span>
+                      <div className="flex items-center gap-3 truncate pr-2">
+                        <span className="w-6 h-6 rounded-lg bg-slate-800 text-slate-300 font-mono font-bold text-[11px] flex items-center justify-center shrink-0">
+                          {idx + 1}
+                        </span>
+                        <div className="space-y-0.5 truncate">
+                          <div className="flex items-center gap-2">
+                            <p className="font-bold text-white truncate">{st.name}</p>
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300 shrink-0">
+                              {displayNick}
+                            </span>
+                          </div>
+                          <p className="text-slate-400 text-[11px] font-mono flex items-center gap-1.5">
+                            <IdCard className="w-3 h-3 text-emerald-400 shrink-0" />
+                            <span>
+                              Doc/Matrícula: <strong className="text-slate-200">{displayDoc}</strong>
+                            </span>
+                          </p>
                         </div>
-                        <p className="text-slate-400 text-[11px] font-mono flex items-center gap-1.5">
-                          <IdCard className="w-3 h-3 text-emerald-400 shrink-0" />
-                          <span>Doc/Matrícula: <strong className="text-slate-200">{displayDoc}</strong></span>
-                        </p>
                       </div>
 
                       <div className="flex items-center gap-2.5 shrink-0">
                         <span className="text-[10px] text-slate-500 hidden sm:inline font-mono">
-                          Entrada: {st.joinedAt ? new Date(st.joinedAt).toLocaleDateString('pt-BR') : '--'}
+                          Entrada:{' '}
+                          {st.joinedAt ? new Date(st.joinedAt).toLocaleDateString('pt-BR') : '--'}
                         </span>
                         <button
                           type="button"
@@ -394,7 +507,6 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
               </div>
             )}
           </div>
-
         </div>
       </div>
 
@@ -404,6 +516,7 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
         onClose={() => setIsChoiceModalOpen(false)}
         classCode={classCode}
         onSelectManual={() => {
+          resetForm();
           setShowManualForm(true);
         }}
         onSelectQrCode={() => {
@@ -417,10 +530,11 @@ export const ClassStudentsModal: React.FC<ClassStudentsModalProps> = ({
         onClose={() => {
           setIsLiveQrModalOpen(false);
           fetchStudents();
+          if (onStudentEnrolled) onStudentEnrolled();
         }}
         classId={classId || ''}
         classCode={classCode}
-        courseName={courseName}
+        courseName={formattedCourseName}
       />
     </>
   );

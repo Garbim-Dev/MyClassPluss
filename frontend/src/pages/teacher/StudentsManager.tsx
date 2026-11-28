@@ -1,5 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../services/api';
+import {
+  formatPersonName,
+  formatAcademicTitle,
+  sortAlphabeticallyPtBr,
+} from '../../utils/formatters';
 import {
   Users,
   Search,
@@ -7,14 +12,10 @@ import {
   Smile,
   GraduationCap,
   Eye,
-  FileCheck2,
-  CalendarCheck,
-  Award,
   Loader2,
   BookOpen,
   X,
   Printer,
-  TrendingUp,
 } from 'lucide-react';
 
 interface StudentGlobalItem {
@@ -23,7 +24,7 @@ interface StudentGlobalItem {
   nickname: string;
   document: string | null;
   documentType: string;
-  email: string;
+  email: string | null;
   createdAt: string;
   classes: { classId: string; classCode: string; courseName: string }[];
   totalActivities: number;
@@ -43,7 +44,25 @@ export const StudentsManager: React.FC = () => {
     setLoading(true);
     try {
       const res = await api.get('/academic/students');
-      setStudents(res.data || []);
+      const normalized: StudentGlobalItem[] = (res.data || []).map((st: StudentGlobalItem) => {
+        const formattedName = formatPersonName(st.name) || 'Aluno';
+        const formattedNick = formatPersonName(st.nickname) || formattedName.split(' ')[0];
+
+        return {
+          ...st,
+          name: formattedName,
+          nickname: formattedNick,
+          classes: sortAlphabeticallyPtBr(
+            (st.classes || []).map((c) => ({
+              ...c,
+              courseName: formatAcademicTitle(c.courseName),
+            })),
+            (c) => c.classCode,
+          ),
+        };
+      });
+
+      setStudents(sortAlphabeticallyPtBr(normalized, (s) => s.name));
     } catch (err) {
       console.error('Erro ao listar alunos:', err);
     } finally {
@@ -57,10 +76,37 @@ export const StudentsManager: React.FC = () => {
 
   const handleOpenStudentDossier = async (studentId: string) => {
     setSelectedStudentId(studentId);
+    setDossierData(null);
     setLoadingDossier(true);
+
     try {
       const res = await api.get(`/academic/student-report/${studentId}`);
-      setDossierData(res.data);
+      const raw = res.data;
+
+      if (raw) {
+        const formattedSubjects = sortAlphabeticallyPtBr(
+          (raw.subjects || []).map((subj: any) => ({
+            ...subj,
+            subjectName: formatAcademicTitle(subj.subjectName),
+            courseName: formatAcademicTitle(subj.courseName),
+          })),
+          (s: any) => s.subjectName,
+        );
+
+        setDossierData({
+          ...raw,
+          student: raw.student
+            ? {
+                ...raw.student,
+                name: formatPersonName(raw.student.name) || raw.student.name,
+                nickname: raw.student.nickname
+                  ? formatPersonName(raw.student.nickname)
+                  : null,
+              }
+            : null,
+          subjects: formattedSubjects,
+        });
+      }
     } catch (err) {
       console.error('Erro ao carregar prontuário do aluno:', err);
     } finally {
@@ -68,16 +114,30 @@ export const StudentsManager: React.FC = () => {
     }
   };
 
-  const filteredStudents = students.filter((s) => {
+  const handleCloseDossier = () => {
+    setSelectedStudentId(null);
+    setDossierData(null);
+  };
+
+  const filteredStudents = useMemo(() => {
     const term = searchTerm.toLowerCase().trim();
-    if (!term) return true;
-    return (
-      s.name.toLowerCase().includes(term) ||
-      s.nickname.toLowerCase().includes(term) ||
-      (s.document && s.document.includes(term)) ||
-      s.email.toLowerCase().includes(term)
-    );
-  });
+    const cleanDocTerm = term.replace(/[^a-z0-9]/g, '');
+
+    const filtered = students.filter((s) => {
+      if (!term) return true;
+      const cleanStudentDoc = (s.document || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      return (
+        s.name.toLowerCase().includes(term) ||
+        s.nickname.toLowerCase().includes(term) ||
+        (s.document && s.document.toLowerCase().includes(term)) ||
+        (cleanDocTerm.length > 0 && cleanStudentDoc.includes(cleanDocTerm)) ||
+        (s.email && s.email.toLowerCase().includes(term))
+      );
+    });
+
+    return sortAlphabeticallyPtBr(filtered, (s) => s.name);
+  }, [students, searchTerm]);
 
   return (
     <div className="space-y-6 font-sans animate-fade-in">
@@ -95,7 +155,7 @@ export const StudentsManager: React.FC = () => {
               </span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Relação completa de estudantes, identificadores canônicos (CPF/Matrícula) e prontuários históricos.
+              Relação completa de estudantes em ordem alfabética, identificadores canônicos (CPF/Matrícula) e prontuários históricos.
             </p>
           </div>
         </div>
@@ -157,7 +217,9 @@ export const StudentsManager: React.FC = () => {
                             <div className="font-bold text-white text-sm group-hover:text-blue-300 transition-colors">
                               {st.name}
                             </div>
-                            <div className="text-[11px] text-slate-500 font-mono">{st.email}</div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {st.email || 'Sem e-mail'}
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -195,7 +257,7 @@ export const StudentsManager: React.FC = () => {
 
                       <td className="p-4 text-center font-mono font-black text-sm">
                         <span className={isApproved ? 'text-emerald-400' : 'text-amber-400'}>
-                          {st.averageGrade.toFixed(1)}
+                          {Number(st.averageGrade ?? 0).toFixed(1)}
                         </span>
                       </td>
 
@@ -249,7 +311,11 @@ export const StudentsManager: React.FC = () => {
                     {dossierData?.student?.name || 'Carregando Estudante...'}
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Documento: <strong className="text-emerald-400 font-mono">{dossierData?.student?.document || 'N/D'}</strong> • E-mail: {dossierData?.student?.email || ''}
+                    Documento:{' '}
+                    <strong className="text-emerald-400 font-mono">
+                      {dossierData?.student?.document || 'N/D'}
+                    </strong>{' '}
+                    • E-mail: {dossierData?.student?.email || 'Não informado'}
                   </p>
                 </div>
               </div>
@@ -265,7 +331,7 @@ export const StudentsManager: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedStudentId(null)}
+                  onClick={handleCloseDossier}
                   className="p-2 text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -285,25 +351,33 @@ export const StudentsManager: React.FC = () => {
                   {/* RESUMO GERAL */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-950 p-4 rounded-2xl border border-slate-800 text-center">
                     <div>
-                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Atividades Entregues</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                        Atividades Entregues
+                      </span>
                       <strong className="text-xl font-black text-white mt-0.5 block">
                         {dossierData?.totalSubmissions ?? 0}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Disciplinas Cursadas</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                        Disciplinas Cursadas
+                      </span>
                       <strong className="text-xl font-black text-blue-400 mt-0.5 block">
                         {dossierData?.subjects?.length ?? 0}
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Status Geral</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                        Status Geral
+                      </span>
                       <strong className="text-xl font-black text-emerald-400 mt-0.5 block">
                         Regular
                       </strong>
                     </div>
                     <div>
-                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Critério Mínimo</span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                        Critério Mínimo
+                      </span>
                       <strong className="text-xl font-black text-amber-300 mt-0.5 block font-mono">
                         7.0 pts
                       </strong>
@@ -322,49 +396,66 @@ export const StudentsManager: React.FC = () => {
                         Nenhuma atividade avaliativa concluída até o momento.
                       </div>
                     ) : (
-                      (dossierData?.subjects || []).map((subj: any) => (
-                        <div
-                          key={subj.subjectId}
-                          className="bg-slate-950 border border-slate-800 p-4 rounded-2xl space-y-3"
-                        >
-                          <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-                            <div>
-                              <strong className="text-sm font-bold text-white block">{subj.subjectName}</strong>
-                              <span className="text-[11px] text-slate-400">{subj.courseName}</span>
-                            </div>
-                            <div className="text-right">
-                              <span className="text-[10px] font-bold text-slate-400 uppercase block">Média Final</span>
-                              <span
-                                className={`text-base font-black font-mono ${
-                                  subj.isApproved ? 'text-emerald-400' : 'text-amber-400'
-                                }`}
-                              >
-                                {subj.finalGrade.toFixed(1)} / 10
-                              </span>
-                            </div>
-                          </div>
+                      (dossierData?.subjects || []).map((subj: any) => {
+                        const activities = sortAlphabeticallyPtBr(
+                          [
+                            ...(subj.exams || []),
+                            ...(subj.quizzes || []),
+                            ...(subj.practices || []),
+                          ],
+                          (act: any) => act.title,
+                        );
 
-                          {/* LISTAGEM DE ATIVIDADES DESTA DISCIPLINA */}
-                          <div className="space-y-1.5 pt-1">
-                            {[...(subj.exams || []), ...(subj.quizzes || []), ...(subj.practices || [])].map(
-                              (act: any) => (
+                        return (
+                          <div
+                            key={subj.subjectId}
+                            className="bg-slate-950 border border-slate-800 p-4 rounded-2xl space-y-3"
+                          >
+                            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                              <div>
+                                <strong className="text-sm font-bold text-white block">
+                                  {subj.subjectName}
+                                </strong>
+                                <span className="text-[11px] text-slate-400">
+                                  {subj.courseName}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                                  Média Final
+                                </span>
+                                <span
+                                  className={`text-base font-black font-mono ${
+                                    subj.isApproved ? 'text-emerald-400' : 'text-amber-400'
+                                  }`}
+                                >
+                                  {Number(subj.finalGrade ?? 0).toFixed(1)} / 10
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* LISTAGEM DE ATIVIDADES DESTA DISCIPLINA */}
+                            <div className="space-y-1.5 pt-1">
+                              {activities.map((act: any) => (
                                 <div
                                   key={act.submissionId || act.quizId}
                                   className="flex items-center justify-between text-xs bg-slate-900/80 p-2.5 rounded-xl border border-slate-800"
                                 >
                                   <div>
                                     <span className="font-bold text-white block">{act.title}</span>
-                                    <span className="text-[10px] text-slate-500 uppercase">{act.type}</span>
+                                    <span className="text-[10px] text-slate-500 uppercase">
+                                      {act.type}
+                                    </span>
                                   </div>
                                   <span className="font-mono font-bold text-emerald-400 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800">
                                     Nota: {Number(act.score || 0).toFixed(1)}
                                   </span>
                                 </div>
-                              )
-                            )}
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </>
@@ -375,7 +466,7 @@ export const StudentsManager: React.FC = () => {
             <div className="p-4 border-t border-slate-800 bg-slate-950 flex justify-end">
               <button
                 type="button"
-                onClick={() => setSelectedStudentId(null)}
+                onClick={handleCloseDossier}
                 className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs rounded-xl transition-colors cursor-pointer"
               >
                 Fechar Dossiê

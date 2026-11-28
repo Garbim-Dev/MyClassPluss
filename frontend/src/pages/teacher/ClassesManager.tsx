@@ -4,14 +4,19 @@ import { ClassStudentsModal } from './ClassStudentsModal';
 import { ClassAttendanceModal } from './ClassAttendanceModal';
 import { ClassReportModal } from './ClassReportModal';
 import { useFormAutoSave } from '../../hooks/useFormAutoSave';
-import { 
-  GraduationCap, 
-  Plus, 
-  Edit3, 
-  Trash2, 
-  X, 
-  Loader2, 
-  CheckCircle2, 
+import {
+  formatAcademicTitle,
+  formatPersonName,
+  sortAlphabeticallyPtBr,
+} from '../../utils/formatters';
+import {
+  GraduationCap,
+  Plus,
+  Edit3,
+  Trash2,
+  X,
+  Loader2,
+  CheckCircle2,
   AlertCircle,
   Building2,
   BookOpen,
@@ -26,12 +31,12 @@ import {
 export const ClassesManager: React.FC = () => {
   const [institutions, setInstitutions] = useState<any[]>([]);
   const [selectedInstId, setSelectedInstId] = useState<string>('');
-  
+
   const [courses, setCourses] = useState<any[]>([]);
   const [subjects, setSubjects] = useState<any[]>([]);
   const [rooms, setRooms] = useState<any[]>([]);
   const [classesList, setClassesList] = useState<any[]>([]);
-  
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -39,11 +44,12 @@ export const ClassesManager: React.FC = () => {
   // Modal de Turma
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [modalError, setModalError] = useState('');
 
   // Estados para o Modal de Alunos da Turma
   const [isStudentsModalOpen, setIsStudentsModalOpen] = useState(false);
   const [selectedClassForStudents, setSelectedClassForStudents] = useState<any | null>(null);
-  
+
   // ⚡ Estado para controlar o Modal de Chamada Diária
   const [attendanceClass, setAttendanceClass] = useState<any | null>(null);
 
@@ -52,7 +58,7 @@ export const ClassesManager: React.FC = () => {
   const [selectedClassForReport, setSelectedClassForReport] = useState<any | null>(null);
   const [reportData, setReportData] = useState<any | null>(null);
   const [loadingReportId, setLoadingReportId] = useState<string | null>(null);
-  
+
   // Campos do formulário de Turma / Módulo
   const [classCode, setClassCode] = useState('');
   const [courseId, setCourseId] = useState('');
@@ -90,25 +96,49 @@ export const ClassesManager: React.FC = () => {
       if (saved.startDate) setStartDate(saved.startDate);
       if (saved.endDate) setEndDate(saved.endDate);
     },
-    Boolean(editingId)
+    Boolean(editingId),
   );
 
-  // Carrega dados iniciais
+  // Carrega dados iniciais formatados e em ordem alfabética PT-BR
   useEffect(() => {
     const fetchInitialData = async () => {
       try {
         const [instRes, subjRes, roomRes] = await Promise.all([
           api.get('/academic/institutions'),
           api.get('/academic/subjects'),
-          api.get('/academic/rooms').catch(() => ({ data: [] }))
+          api.get('/academic/rooms').catch(() => ({ data: [] })),
         ]);
 
-        setInstitutions(instRes.data);
-        setSubjects(subjRes.data);
-        setRooms(roomRes.data);
+        const sortedInst = sortAlphabeticallyPtBr(
+          (instRes.data || []).map((i: any) => ({
+            ...i,
+            name: formatAcademicTitle(i.name),
+          })),
+          (i: any) => i.name,
+        );
 
-        if (instRes.data.length > 0) {
-          setSelectedInstId(instRes.data[0].id);
+        const sortedSubj = sortAlphabeticallyPtBr(
+          (subjRes.data || []).map((s: any) => ({
+            ...s,
+            name: formatAcademicTitle(s.name),
+          })),
+          (s: any) => s.name,
+        );
+
+        const sortedRooms = sortAlphabeticallyPtBr(
+          (roomRes.data || []).map((r: any) => ({
+            ...r,
+            name: formatAcademicTitle(r.name),
+          })),
+          (r: any) => r.name,
+        );
+
+        setInstitutions(sortedInst);
+        setSubjects(sortedSubj);
+        setRooms(sortedRooms);
+
+        if (sortedInst.length > 0) {
+          setSelectedInstId(sortedInst[0].id);
         }
       } catch (err) {
         setError('Erro ao carregar dados iniciais.');
@@ -123,21 +153,59 @@ export const ClassesManager: React.FC = () => {
     try {
       setLoading(true);
       const coursesRes = await api.get(`/academic/institutions/${selectedInstId}/courses`);
-      setCourses(coursesRes.data);
-      if (coursesRes.data.length > 0 && !courseId) {
-        setCourseId(coursesRes.data[0].id);
-      }
+      const sortedCourses = sortAlphabeticallyPtBr(
+        (coursesRes.data || []).map((c: any) => ({
+          ...c,
+          name: formatAcademicTitle(c.name),
+        })),
+        (c: any) => c.name,
+      );
+
+      setCourses(sortedCourses);
+      setCourseId((prev) => {
+        if (prev && sortedCourses.some((c: any) => c.id === prev)) {
+          return prev;
+        }
+        return sortedCourses[0]?.id || '';
+      });
 
       const classesRes = await api.get('/academic/classes');
-      const courseIds = coursesRes.data.map((c: any) => c.id);
-      const filtered = classesRes.data.filter((cls: any) => courseIds.includes(cls.courseId));
-      setClassesList(filtered);
+      const courseIds = sortedCourses.map((c: any) => c.id);
+      const filtered = (classesRes.data || [])
+        .filter((cls: any) => courseIds.includes(cls.courseId))
+        .map((cls: any) => ({
+          ...cls,
+          course: cls.course
+            ? { ...cls.course, name: formatAcademicTitle(cls.course.name) }
+            : cls.course,
+          modules: (cls.modules || []).map((m: any) => ({
+            ...m,
+            room: formatAcademicTitle(m.room),
+            subject: m.subject
+              ? { ...m.subject, name: formatAcademicTitle(m.subject.name) }
+              : m.subject,
+          })),
+          enrollments: sortAlphabeticallyPtBr(
+            (cls.enrollments || []).map((e: any) => ({
+              ...e,
+              user: e.user
+                ? {
+                    ...e.user,
+                    name: formatPersonName(e.user.name),
+                  }
+                : e.user,
+            })),
+            (e: any) => e.user?.name,
+          ),
+        }));
+
+      setClassesList(sortAlphabeticallyPtBr(filtered, (cls: any) => cls.code));
     } catch (err) {
       setError('Erro ao carregar turmas.');
     } finally {
       setLoading(false);
     }
-  }, [selectedInstId, courseId]);
+  }, [selectedInstId]);
 
   // Carrega quando a instituição for selecionada
   useEffect(() => {
@@ -146,6 +214,7 @@ export const ClassesManager: React.FC = () => {
 
   const handleOpenCreateModal = () => {
     setEditingId(null);
+    setModalError('');
     setClassCode('');
     if (courses.length > 0) setCourseId(courses[0].id);
     if (subjects.length > 0) setSubjectId(subjects[0].id);
@@ -160,25 +229,27 @@ export const ClassesManager: React.FC = () => {
 
   const handleOpenEditModal = (cls: any) => {
     setEditingId(cls.id);
+    setModalError('');
     setClassCode(cls.code);
     setCourseId(cls.courseId);
-    
+
     const module = cls.modules?.[0];
     if (module) {
       setSubjectId(module.subjectId || '');
-      setRoomName(module.room || '');
+      setRoomName(formatAcademicTitle(module.room || ''));
       setShift(module.shift || 'MATUTINO');
       setStartTime(module.startTime || '07:30');
       setEndTime(module.endTime || '11:30');
       setStartDate(module.startDate ? module.startDate.split('T')[0] : '');
       setEndDate(module.endDate ? module.endDate.split('T')[0] : '');
     }
-    
+
     setIsModalOpen(true);
   };
 
   const handleCloseModal = () => {
     setIsModalOpen(false);
+    setModalError('');
     clearDraft();
     setEditingId(null);
   };
@@ -203,11 +274,31 @@ export const ClassesManager: React.FC = () => {
       setIsReportModalOpen(true);
     } catch (err: any) {
       console.error('Erro ao carregar dossiê da turma:', err);
+      const fallbackStudents = sortAlphabeticallyPtBr(
+        (cls.enrollments || []).map((e: any, idx: number) => ({
+          rank: idx + 1,
+          userId: e.user?.id || e.id,
+          userName: e.user?.name
+            ? formatPersonName(e.user.name)
+            : e.user?.email || `Aluno #${idx + 1}`,
+          totalGrade: 0.0,
+          isApproved: false,
+          attendancePercentage: 100,
+        })),
+        (s: any) => s.userName,
+      ).map((s: any, idx: number) => ({ ...s, rank: idx + 1 }));
+
       setReportData({
         classInfo: {
           code: cls.code,
-          courseName: cls.course?.name || courses.find(c => c.id === cls.courseId)?.name || 'Treinamento Técnico',
-          subjectName: cls.modules?.[0]?.subject?.name || 'Conhecimentos Gerais',
+          courseName: formatAcademicTitle(
+            cls.course?.name ||
+              courses.find((c) => c.id === cls.courseId)?.name ||
+              'Treinamento Técnico',
+          ),
+          subjectName: formatAcademicTitle(
+            cls.modules?.[0]?.subject?.name || 'Conhecimentos Gerais',
+          ),
         },
         activityCounts: {
           totalActivities: 0,
@@ -216,19 +307,12 @@ export const ClassesManager: React.FC = () => {
           practicesCount: 0,
         },
         summary: {
-          enrolledCount: cls.enrollments?.length || 0,
+          enrolledCount: fallbackStudents.length,
           classAverage: 0.0,
           approvedCount: 0,
-          failedCount: cls.enrollments?.length || 0,
+          failedCount: fallbackStudents.length,
         },
-        students: (cls.enrollments || []).map((e: any, idx: number) => ({
-          rank: idx + 1,
-          userId: e.user?.id || e.id,
-          userName: e.user?.name || e.user?.email || `Aluno #${idx + 1}`,
-          totalGrade: 0.0,
-          isApproved: false,
-          attendancePercentage: 100,
-        })),
+        students: fallbackStudents,
       });
       setIsReportModalOpen(true);
     } finally {
@@ -238,15 +322,21 @@ export const ClassesManager: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+
     setSubmitting(true);
+    setModalError('');
     setError('');
 
+    const selectedSubject = subjects.find((s) => s.id === subjectId);
+
     const payload = {
-      classCode,
+      classCode: classCode.trim(),
       courseId,
-      subjectName: subjects.find(s => s.id === subjectId)?.name || 'Disciplina Geral',
-      subjectWorkload: 40,
-      room: roomName,
+      subjectId: selectedSubject?.id || subjectId || undefined,
+      subjectName: formatAcademicTitle(selectedSubject?.name || 'Disciplina Geral'),
+      subjectWorkload: Number(selectedSubject?.workload) || 40,
+      room: formatAcademicTitle(roomName) || 'Sala Principal',
       shift,
       startTime,
       endTime,
@@ -263,14 +353,15 @@ export const ClassesManager: React.FC = () => {
         setSuccessMsg('Turma criada com sucesso!');
       }
 
-      clearDraft();
-      setIsModalOpen(false);
-
+      handleCloseModal();
       await fetchClassesData();
-
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Erro ao salvar turma.');
+      const rawMsg = err?.response?.data?.message;
+      const message = Array.isArray(rawMsg)
+        ? rawMsg.join(' ')
+        : rawMsg || 'Erro ao salvar turma.';
+      setModalError(message);
     } finally {
       setSubmitting(false);
     }
@@ -282,16 +373,14 @@ export const ClassesManager: React.FC = () => {
     try {
       await api.delete(`/academic/demands/${id}`);
       setSuccessMsg('Turma removida com sucesso!');
-      
       await fetchClassesData();
-
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err) {
       setError('Erro ao excluir turma.');
     }
   };
 
-  const currentInstitution = institutions.find(i => i.id === selectedInstId);
+  const currentInstitution = institutions.find((i) => i.id === selectedInstId);
 
   return (
     <div className="space-y-6">
@@ -315,7 +404,9 @@ export const ClassesManager: React.FC = () => {
             className="bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2 text-xs font-bold text-white focus:outline-none w-full md:w-64 cursor-pointer"
           >
             {institutions.map((inst) => (
-              <option key={inst.id} value={inst.id}>{inst.name}</option>
+              <option key={inst.id} value={inst.id}>
+                {inst.name}
+              </option>
             ))}
           </select>
 
@@ -352,19 +443,23 @@ export const ClassesManager: React.FC = () => {
       ) : classesList.length === 0 ? (
         <div className="text-center py-16 bg-slate-900/40 border border-slate-800/80 rounded-3xl space-y-3">
           <GraduationCap className="w-12 h-12 text-slate-600 mx-auto" />
-          <p className="text-sm font-bold text-slate-300">Nenhuma turma cadastrada para {currentInstitution?.name || 'esta unidade'}.</p>
-          <p className="text-xs text-slate-500">Cadastre cursos e disciplinas, depois clique em "Nova Turma".</p>
+          <p className="text-sm font-bold text-slate-300">
+            Nenhuma turma cadastrada para {currentInstitution?.name || 'esta unidade'}.
+          </p>
+          <p className="text-xs text-slate-500">
+            Cadastre cursos e disciplinas, depois clique em "Nova Turma".
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {classesList.map((cls) => {
-            const course = courses.find(c => c.id === cls.courseId);
+            const course = courses.find((c) => c.id === cls.courseId);
             const module = cls.modules?.[0];
             const subject = module?.subject;
             const isReportLoading = loadingReportId === cls.id;
-            
+
             return (
-              <div 
+              <div
                 key={cls.id}
                 className="bg-slate-900/80 border border-slate-800 hover:border-slate-700 p-6 rounded-3xl shadow-xl flex flex-col justify-between space-y-4 transition-all"
               >
@@ -402,7 +497,10 @@ export const ClassesManager: React.FC = () => {
                   {subject && (
                     <div className="bg-slate-950/60 border border-slate-800/80 p-3 rounded-2xl space-y-1 text-xs">
                       <span className="text-slate-400 block font-semibold">Disciplina Atual:</span>
-                      <span className="text-slate-200 font-bold">{subject.name}</span>
+                      <span className="text-slate-200 font-bold">
+                        {subject.name}
+                        {subject.workload ? ` (${subject.workload}h)` : ''}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -413,7 +511,9 @@ export const ClassesManager: React.FC = () => {
                       <DoorClosed className="w-3.5 h-3.5 text-amber-400" />
                       <span>Local:</span>
                     </span>
-                    <span className="font-bold text-amber-400">{module?.room || 'Não informado'}</span>
+                    <span className="font-bold text-amber-400">
+                      {module?.room || 'Não informado'}
+                    </span>
                   </div>
 
                   <div className="flex justify-between items-center">
@@ -421,7 +521,10 @@ export const ClassesManager: React.FC = () => {
                       <Clock className="w-3.5 h-3.5 text-blue-400" />
                       <span>Horário:</span>
                     </span>
-                    <span className="font-bold text-blue-400">{module?.startTime || '--:--'} às {module?.endTime || '--:--'} ({module?.shift || 'MATUTINO'})</span>
+                    <span className="font-bold text-blue-400">
+                      {module?.startTime || '--:--'} às {module?.endTime || '--:--'} (
+                      {module?.shift || 'MATUTINO'})
+                    </span>
                   </div>
 
                   <div className="flex justify-between items-center">
@@ -430,7 +533,13 @@ export const ClassesManager: React.FC = () => {
                       <span>Período:</span>
                     </span>
                     <span className="font-bold text-emerald-400">
-                      {module?.startDate ? new Date(module.startDate).toLocaleDateString('pt-BR') : '--'} até {module?.endDate ? new Date(module.endDate).toLocaleDateString('pt-BR') : '--'}
+                      {module?.startDate
+                        ? new Date(module.startDate).toLocaleDateString('pt-BR')
+                        : '--'}{' '}
+                      até{' '}
+                      {module?.endDate
+                        ? new Date(module.endDate).toLocaleDateString('pt-BR')
+                        : '--'}
                     </span>
                   </div>
 
@@ -482,7 +591,7 @@ export const ClassesManager: React.FC = () => {
             <button
               type="button"
               onClick={handleCloseModal}
-              className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -496,30 +605,49 @@ export const ClassesManager: React.FC = () => {
               </p>
             </div>
 
+            {modalError && (
+              <div className="p-3.5 bg-red-950/60 border border-red-700/80 rounded-2xl flex items-center gap-2.5 text-red-200 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{modalError}</span>
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1">Código / Nome da Turma *</label>
+                  <label className="block text-xs font-bold text-slate-400 mb-1">
+                    Código / Nome da Turma *
+                  </label>
                   <input
                     type="text"
                     required
                     value={classCode}
-                    onChange={(e) => setClassCode(e.target.value)}
+                    onChange={(e) => {
+                      setClassCode(e.target.value);
+                      if (modalError) setModalError('');
+                    }}
                     placeholder="Ex: ELE-2026-A"
                     className="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1">Curso Vinculado *</label>
+                  <label className="block text-xs font-bold text-slate-400 mb-1">
+                    Curso Vinculado *
+                  </label>
                   <select
                     required
                     value={courseId}
-                    onChange={(e) => setCourseId(e.target.value)}
+                    onChange={(e) => {
+                      setCourseId(e.target.value);
+                      if (modalError) setModalError('');
+                    }}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none cursor-pointer"
                   >
                     {courses.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -527,15 +655,22 @@ export const ClassesManager: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-400 mb-1">Disciplina Principal *</label>
+                  <label className="block text-xs font-bold text-slate-400 mb-1">
+                    Disciplina Principal *
+                  </label>
                   <select
                     required
                     value={subjectId}
-                    onChange={(e) => setSubjectId(e.target.value)}
+                    onChange={(e) => {
+                      setSubjectId(e.target.value);
+                      if (modalError) setModalError('');
+                    }}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none cursor-pointer"
                   >
                     {subjects.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.workload}h)
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -548,15 +683,22 @@ export const ClassesManager: React.FC = () => {
                   <select
                     required
                     value={roomName}
-                    onChange={(e) => setRoomName(e.target.value)}
+                    onChange={(e) => {
+                      setRoomName(e.target.value);
+                      if (modalError) setModalError('');
+                    }}
                     className="w-full bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none cursor-pointer"
                   >
-                    <option value="" disabled>Selecione um ambiente...</option>
+                    <option value="" disabled>
+                      Selecione um ambiente...
+                    </option>
                     {rooms.length === 0 ? (
                       <option value="Sala Principal">Sala Principal (Nenhum cadastrado)</option>
                     ) : (
                       rooms.map((r) => (
-                        <option key={r.id} value={r.name}>{r.name} {r.capacity ? `(${r.capacity} lugares)` : ''}</option>
+                        <option key={r.id} value={r.name}>
+                          {r.name} {r.capacity ? `(${r.capacity} lugares)` : ''}
+                        </option>
                       ))
                     )}
                   </select>
@@ -676,10 +818,10 @@ export const ClassesManager: React.FC = () => {
         isOpen={isStudentsModalOpen}
         onClose={() => {
           setIsStudentsModalOpen(false);
-          fetchClassesData(); // ⚡ RECARREGA A LISTA DE TURMAS AO FECHAR
+          fetchClassesData();
         }}
-        onStudentEnrolled={() => fetchClassesData()} // ⚡ SE MATRICULAR UM NOVO ALUNO, ATUALIZA
-        onStudentRemoved={() => fetchClassesData()}  // ⚡ SE EXCLUIR UM ALUNO, ATUALIZA NA HORA
+        onStudentEnrolled={() => fetchClassesData()}
+        onStudentRemoved={() => fetchClassesData()}
         classId={selectedClassForStudents?.id || null}
         classCode={selectedClassForStudents?.code || ''}
       />
@@ -691,7 +833,9 @@ export const ClassesManager: React.FC = () => {
           onClose={() => setAttendanceClass(null)}
           classId={attendanceClass.id}
           classCode={attendanceClass.code}
-          courseName={courses.find(c => c.id === attendanceClass.courseId)?.name || 'Turma Técnica'}
+          courseName={
+            courses.find((c) => c.id === attendanceClass.courseId)?.name || 'Turma Técnica'
+          }
         />
       )}
 
@@ -704,8 +848,16 @@ export const ClassesManager: React.FC = () => {
             setSelectedClassForReport(null);
           }}
           classNameStr={reportData?.classInfo?.code || selectedClassForReport?.code || 'Turma'}
-          courseNameStr={reportData?.classInfo?.courseName || courses.find(c => c.id === selectedClassForReport.courseId)?.name || 'Curso'}
-          subjectNameStr={reportData?.classInfo?.subjectName || selectedClassForReport?.modules?.[0]?.subject?.name || 'Conhecimentos Gerais'}
+          courseNameStr={
+            reportData?.classInfo?.courseName ||
+            courses.find((c) => c.id === selectedClassForReport.courseId)?.name ||
+            'Curso'
+          }
+          subjectNameStr={
+            reportData?.classInfo?.subjectName ||
+            selectedClassForReport?.modules?.[0]?.subject?.name ||
+            'Conhecimentos Gerais'
+          }
           totalQuizzes={reportData?.activityCounts?.quizzesCount ?? 0}
           totalExams={reportData?.activityCounts?.examsCount ?? 0}
           totalPractices={reportData?.activityCounts?.practicesCount ?? 0}

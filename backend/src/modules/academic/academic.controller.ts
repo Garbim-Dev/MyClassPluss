@@ -1,4 +1,16 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards, Req, Res } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Delete,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+  Req,
+  Res,
+} from '@nestjs/common';
 import { AcademicService } from './academic.service';
 import { AuthGuard } from '@nestjs/passport';
 import { NetworkService } from './network.service';
@@ -106,7 +118,10 @@ export class AcademicController {
 
   @Put('rooms/:id')
   @UseGuards(AuthGuard('jwt'))
-  async updateRoom(@Param('id') id: string, @Body() body: any) {
+  async updateRoom(
+    @Param('id') id: string,
+    @Body() body: { name: string; capacity?: number; description?: string },
+  ) {
     return this.academicService.updateRoom(id, body);
   }
 
@@ -134,7 +149,7 @@ export class AcademicController {
   @UseGuards(AuthGuard('jwt'))
   async deleteClass(@Param('id') id: string) {
     return this.academicService.deleteDemand(id);
-  }  
+  }
 
   @Get('classes/:classId/students')
   @UseGuards(AuthGuard('jwt'))
@@ -146,7 +161,7 @@ export class AcademicController {
   @UseGuards(AuthGuard('jwt'))
   async enrollStudentManual(
     @Param('classId') classId: string,
-    @Body() body: { name: string; email: string }
+    @Body() body: { name: string; email?: string; nickname?: string; document?: string },
   ) {
     return this.academicService.enrollStudentManual(classId, body);
   }
@@ -167,13 +182,31 @@ export class AcademicController {
 
   // ⚡ Acesso do Aluno (Entrada por Código sem exigência de JWT de instrutor)
   @Post('join-by-code')
-  async joinClassByCode(@Body() body: { classCode: string; name: string; email: string }) {
-    return this.academicService.joinClassByCode(body.classCode, body.name, body.email);
+  async joinClassByCode(
+    @Body()
+    body: {
+      classCode: string;
+      name: string;
+      email?: string;
+      document?: string;
+      nickname?: string;
+    },
+  ) {
+    return this.academicService.joinClassByCode(
+      body.classCode,
+      body.name,
+      body.email,
+      body.document,
+      body.nickname,
+    );
   }
 
   @Put('students/:id')
   @UseGuards(AuthGuard('jwt'))
-  async updateStudent(@Param('id') id: string, @Body() body: { name: string; email: string }) {
+  async updateStudent(
+    @Param('id') id: string,
+    @Body() body: { name?: string; email?: string; nickname?: string; document?: string },
+  ) {
     return this.academicService.updateStudent(id, body);
   }
 
@@ -300,7 +333,11 @@ export class AcademicController {
   @UseGuards(AuthGuard('jwt'))
   async saveAttendance(
     @Param('classId') classId: string,
-    @Body() body: { date: string; records: { userId: string; status: 'PRESENTE' | 'FALTA' | 'JUSTIFICADO' }[] }
+    @Body()
+    body: {
+      date: string;
+      records: { userId: string; status: 'PRESENTE' | 'FALTA' | 'JUSTIFICADO' }[];
+    },
   ) {
     return this.academicService.saveAttendance(classId, body.date, body.records);
   }
@@ -309,7 +346,7 @@ export class AcademicController {
   @UseGuards(AuthGuard('jwt'))
   async getClassAttendanceByDate(
     @Param('classId') classId: string,
-    @Query('date') date: string
+    @Query('date') date: string,
   ) {
     return this.academicService.getClassAttendanceByDate(classId, date);
   }
@@ -385,7 +422,14 @@ export class AcademicController {
 
   @Post('lessons')
   async createLesson(
-    @Body() body: { title: string; description?: string; fileUrl?: string; subjectId: string; classId?: string }
+    @Body()
+    body: {
+      title: string;
+      description?: string;
+      fileUrl?: string;
+      subjectId: string;
+      classId?: string;
+    },
   ) {
     try {
       return await this.academicService.createLesson(body);
@@ -428,7 +472,7 @@ export class AcademicController {
   async getStudentReport(@Param('userId') userId: string) {
     return this.academicService.getStudentReport(userId);
   }
-  
+
   @Get('students')
   @UseGuards(AuthGuard('jwt'))
   async listAllStudents(@Query('search') search?: string) {
