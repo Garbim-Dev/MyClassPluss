@@ -162,6 +162,7 @@ model Subject {
   modules  ClassModule[]
   quizzes  Quiz[]
 
+  @@unique([name, workload])
   @@map("subjects")
 }
 

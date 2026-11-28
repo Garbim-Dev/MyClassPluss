@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Inject,
   forwardRef,
 } from '@nestjs/common';
@@ -49,6 +50,47 @@ export class AcademicService {
     @Inject(forwardRef(() => SessionGateway))
     private sessionGateway: SessionGateway,
   ) {}
+
+  // =========================================================================
+  // ⚡ HELPERS DE NORMALIZAÇÃO
+  // =========================================================================
+  private normalizeSubjectName(name: string): string {
+    return String(name || '').trim().replace(/\s+/g, ' ');
+  }
+
+  private normalizeSubjectWorkload(workload: number, fallback = 40): number {
+    const parsed = Number(workload);
+    if (isNaN(parsed) || parsed <= 0) {
+      return fallback;
+    }
+    return Math.floor(parsed);
+  }
+
+  private normalizeRoomName(name: string): string {
+    return String(name || '').trim().replace(/\s+/g, ' ');
+  }
+
+  private normalizeRoomCapacity(capacity?: number): number {
+    const parsed = Number(capacity);
+    if (isNaN(parsed) || parsed < 0) {
+      return 0;
+    }
+    return Math.floor(parsed);
+  }
+
+  private normalizePersonName(name?: string): string {
+    return String(name || '').trim().replace(/\s+/g, ' ');
+  }
+
+  private normalizeEmail(email?: string): string | null {
+    const clean = String(email || '').trim().toLowerCase();
+    return clean.length > 0 ? clean : null;
+  }
+
+  private normalizeDocument(doc?: string): string | null {
+    const clean = String(doc || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    return clean.length > 0 ? clean : null;
+  }
 
   // ⚡ Listar todas as instituições do professor logado
   async listInstitutions(teacherId: string) {
@@ -134,9 +176,10 @@ export class AcademicService {
   // ⚡ Criar Novo Curso vinculado a uma Instituição
   async createCourse(data: { name: string; workload: number; institutionId: string }) {
     const rawWorkload = Number(data.workload);
-    const safeWorkload = !isNaN(rawWorkload) && rawWorkload > 0 
-      ? Math.min(Math.floor(rawWorkload), 50000) 
-      : 1200;
+    const safeWorkload =
+      !isNaN(rawWorkload) && rawWorkload > 0
+        ? Math.min(Math.floor(rawWorkload), 50000)
+        : 1200;
 
     return this.prisma.course.create({
       data: {
@@ -150,9 +193,10 @@ export class AcademicService {
   // ⚡ Atualizar Curso
   async updateCourse(id: string, data: { name: string; workload: number }) {
     const rawWorkload = Number(data.workload);
-    const safeWorkload = !isNaN(rawWorkload) && rawWorkload > 0 
-      ? Math.min(Math.floor(rawWorkload), 50000) 
-      : 1200;
+    const safeWorkload =
+      !isNaN(rawWorkload) && rawWorkload > 0
+        ? Math.min(Math.floor(rawWorkload), 50000)
+        : 1200;
 
     return this.prisma.course.update({
       where: { id },
@@ -170,25 +214,97 @@ export class AcademicService {
     });
   }
 
-  // ⚡ Criar nova Disciplina
+  // ⚡ Criar nova Disciplina (bloqueia mesmo nome + mesma carga horária)
   async createSubject(data: { name: string; workload: number }) {
-    return this.prisma.subject.create({
-      data: {
-        name: data.name,
-        workload: Number(data.workload) || 40,
+    const cleanName = this.normalizeSubjectName(data.name);
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome da disciplina.');
+    }
+
+    const safeWorkload = this.normalizeSubjectWorkload(data.workload, 40);
+
+    const existing = await this.prisma.subject.findFirst({
+      where: {
+        name: { equals: cleanName, mode: 'insensitive' },
+        workload: safeWorkload,
       },
     });
+
+    if (existing) {
+      throw new ConflictException(
+        `Já existe a disciplina "${existing.name}" com carga horária de ${safeWorkload}h.`,
+      );
+    }
+
+    try {
+      return await this.prisma.subject.create({
+        data: {
+          name: cleanName,
+          workload: safeWorkload,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(
+          `Já existe a disciplina "${cleanName}" com carga horária de ${safeWorkload}h.`,
+        );
+      }
+      throw error;
+    }
   }
 
-  // ⚡ Atualizar Disciplina
+  // ⚡ Atualizar Disciplina (bloqueia colisão com outra disciplina existente)
   async updateSubject(id: string, data: { name: string; workload: number }) {
-    return this.prisma.subject.update({
+    const current = await this.prisma.subject.findUnique({
       where: { id },
-      data: {
-        name: data.name,
-        workload: Number(data.workload),
+    });
+
+    if (!current) {
+      throw new NotFoundException('Disciplina não encontrada.');
+    }
+
+    const cleanName =
+      data.name !== undefined ? this.normalizeSubjectName(data.name) : current.name;
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome da disciplina.');
+    }
+
+    const safeWorkload =
+      data.workload !== undefined
+        ? this.normalizeSubjectWorkload(data.workload, current.workload)
+        : current.workload;
+
+    const duplicate = await this.prisma.subject.findFirst({
+      where: {
+        id: { not: id },
+        name: { equals: cleanName, mode: 'insensitive' },
+        workload: safeWorkload,
       },
     });
+
+    if (duplicate) {
+      throw new ConflictException(
+        `Já existe outra disciplina cadastrada como "${duplicate.name}" com carga horária de ${safeWorkload}h.`,
+      );
+    }
+
+    try {
+      return await this.prisma.subject.update({
+        where: { id },
+        data: {
+          name: cleanName,
+          workload: safeWorkload,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(
+          `Já existe outra disciplina cadastrada como "${cleanName}" com carga horária de ${safeWorkload}h.`,
+        );
+      }
+      throw error;
+    }
   }
 
   // ⚡ Excluir Disciplina
@@ -210,14 +326,21 @@ export class AcademicService {
 
     let subjectId = data.subjectId;
     if (!subjectId && data.subjectName) {
+      const cleanSubjectName = this.normalizeSubjectName(data.subjectName);
+      const safeWorkload = this.normalizeSubjectWorkload(data.subjectWorkload, 40);
+
       let subject = await this.prisma.subject.findFirst({
-        where: { name: data.subjectName },
+        where: {
+          name: { equals: cleanSubjectName, mode: 'insensitive' },
+          workload: safeWorkload,
+        },
       });
+
       if (!subject) {
         subject = await this.prisma.subject.create({
           data: {
-            name: data.subjectName,
-            workload: Number(data.subjectWorkload) || 40,
+            name: cleanSubjectName,
+            workload: safeWorkload,
           },
         });
       }
@@ -348,25 +471,92 @@ export class AcademicService {
     return this.prisma.room.findMany({ orderBy: { name: 'asc' } });
   }
 
+  // ⚡ Criar nova Sala (bloqueia duplicidade ignorando maiúsculas/minúsculas e espaços extras)
   async createRoom(data: { name: string; capacity?: number; description?: string }) {
-    return this.prisma.room.create({
-      data: {
-        name: data.name,
-        capacity: Number(data.capacity) || 0,
-        description: data.description || '',
+    const cleanName = this.normalizeRoomName(data.name);
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome da sala.');
+    }
+
+    const existing = await this.prisma.room.findFirst({
+      where: {
+        name: { equals: cleanName, mode: 'insensitive' },
       },
     });
+
+    if (existing) {
+      throw new ConflictException(`Já existe uma sala cadastrada como "${existing.name}".`);
+    }
+
+    try {
+      return await this.prisma.room.create({
+        data: {
+          name: cleanName,
+          capacity: this.normalizeRoomCapacity(data.capacity),
+          description: (data.description || '').trim(),
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(`Já existe uma sala cadastrada como "${cleanName}".`);
+      }
+      throw error;
+    }
   }
 
+  // ⚡ Atualizar Sala (bloqueia colisão com outra sala existente)
   async updateRoom(id: string, data: { name: string; capacity?: number; description?: string }) {
-    return this.prisma.room.update({
+    const current = await this.prisma.room.findUnique({
       where: { id },
-      data: {
-        name: data.name,
-        capacity: Number(data.capacity) || 0,
-        description: data.description || '',
+    });
+
+    if (!current) {
+      throw new NotFoundException('Sala não encontrada.');
+    }
+
+    const cleanName =
+      data.name !== undefined ? this.normalizeRoomName(data.name) : current.name;
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome da sala.');
+    }
+
+    const duplicate = await this.prisma.room.findFirst({
+      where: {
+        id: { not: id },
+        name: { equals: cleanName, mode: 'insensitive' },
       },
     });
+
+    if (duplicate) {
+      throw new ConflictException(
+        `Já existe outra sala cadastrada como "${duplicate.name}".`,
+      );
+    }
+
+    try {
+      return await this.prisma.room.update({
+        where: { id },
+        data: {
+          name: cleanName,
+          capacity:
+            data.capacity !== undefined
+              ? this.normalizeRoomCapacity(data.capacity)
+              : (current.capacity ?? 0),
+          description:
+            data.description !== undefined
+              ? data.description.trim()
+              : (current.description ?? ''),
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(
+          `Já existe outra sala cadastrada como "${cleanName}".`,
+        );
+      }
+      throw error;
+    }
   }
 
   async deleteRoom(id: string) {
@@ -388,6 +578,7 @@ export class AcademicService {
               select: {
                 id: true,
                 name: true,
+                nickname: true,
                 document: true,
                 email: true,
                 role: true,
@@ -417,12 +608,12 @@ export class AcademicService {
 
     if (search && search.trim() !== '') {
       const clean = search.trim();
-      const cleanDoc = clean.replace(/\D/g, '');
+      const cleanDoc = this.normalizeDocument(clean);
       where.OR = [
         { name: { contains: clean, mode: 'insensitive' } },
         { nickname: { contains: clean, mode: 'insensitive' } },
         { email: { contains: clean, mode: 'insensitive' } },
-        ...(cleanDoc ? [{ document: { contains: cleanDoc } }] : []),
+        ...(cleanDoc ? [{ document: { contains: cleanDoc, mode: 'insensitive' } }] : []),
       ];
     }
 
@@ -501,6 +692,7 @@ export class AcademicService {
           select: {
             id: true,
             name: true,
+            nickname: true,
             document: true,
             email: true,
             role: true,
@@ -515,24 +707,99 @@ export class AcademicService {
       studentId: e.user.id,
       userId: e.user.id,
       name: e.user.name,
+      nickname: e.user.nickname || e.user.name.split(' ')[0],
       document: (e.user as any).document || null,
       email: e.user.email,
       joinedAt: e.createdAt,
     }));
   }
 
-  async updateStudent(studentId: string, data: { name: string; email: string }) {
-    return this.prisma.user.update({
+  // ⚡ ATUALIZAR DADOS DO ALUNO (bloqueia colisão de documento ou e-mail com outro cadastro)
+  async updateStudent(
+    studentId: string,
+    data: { name?: string; email?: string; nickname?: string; document?: string },
+  ) {
+    const current = await this.prisma.user.findUnique({
       where: { id: studentId },
-      data: {
-        name: data.name,
-        email: data.email,
-      },
     });
+
+    if (!current) {
+      throw new NotFoundException('Aluno não encontrado.');
+    }
+
+    const cleanName =
+      data.name !== undefined ? this.normalizePersonName(data.name) : current.name;
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome completo do aluno.');
+    }
+
+    const cleanNickname =
+      data.nickname !== undefined
+        ? this.normalizePersonName(data.nickname) || null
+        : current.nickname;
+
+    const cleanEmail =
+      data.email !== undefined ? this.normalizeEmail(data.email) : current.email;
+
+    const cleanDocument =
+      data.document !== undefined
+        ? this.normalizeDocument(data.document)
+        : current.document;
+
+    if (cleanDocument) {
+      const docOwner = await this.prisma.user.findFirst({
+        where: {
+          id: { not: studentId },
+          document: { equals: cleanDocument, mode: 'insensitive' },
+        },
+      });
+      if (docOwner) {
+        throw new ConflictException(
+          `O documento informado já está vinculado ao aluno "${docOwner.name}".`,
+        );
+      }
+    }
+
+    if (cleanEmail) {
+      const emailOwner = await this.prisma.user.findFirst({
+        where: {
+          id: { not: studentId },
+          email: { equals: cleanEmail, mode: 'insensitive' },
+        },
+      });
+      if (emailOwner) {
+        throw new ConflictException(
+          `O e-mail "${cleanEmail}" já está vinculado ao aluno "${emailOwner.name}".`,
+        );
+      }
+    }
+
+    try {
+      return await this.prisma.user.update({
+        where: { id: studentId },
+        data: {
+          name: cleanName,
+          nickname: cleanNickname,
+          email: cleanEmail,
+          document: cleanDocument,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(
+          'Já existe outro aluno cadastrado com este mesmo documento ou e-mail.',
+        );
+      }
+      throw error;
+    }
   }
 
-  // ⚡ MATRICULAR ALUNO MANUALMENTE PELO PROFESSOR
-  async enrollStudentManual(classId: string, data: { name: string; email: string }) {
+  // ⚡ MATRICULAR ALUNO MANUALMENTE PELO PROFESSOR (reaproveita cadastro global e bloqueia duplicidade na turma)
+  async enrollStudentManual(
+    classId: string,
+    data: { name: string; email?: string; nickname?: string; document?: string },
+  ) {
     const targetClass = await this.prisma.class.findFirst({
       where: {
         OR: [{ id: classId }, { code: classId }],
@@ -540,37 +807,129 @@ export class AcademicService {
       select: { id: true },
     });
 
-    const realClassId = targetClass?.id || classId;
-
-    let student = await this.prisma.user.findUnique({
-      where: { email: data.email },
-    });
-
-    if (!student) {
-      student = await this.prisma.user.create({
-        data: {
-          name: data.name,
-          email: data.email,
-          passwordHash: '$2b$10$DefaultHashedPasswordForTeacherAddedStudents...',
-          role: 'ALUNO',
-        },
-      });
+    if (!targetClass) {
+      throw new NotFoundException('Turma não encontrada.');
     }
 
-    return this.prisma.enrollment.upsert({
-      where: {
-        userId_classId: {
+    const realClassId = targetClass.id;
+    const cleanName = this.normalizePersonName(data.name);
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe o nome completo do aluno.');
+    }
+
+    const cleanNickname = this.normalizePersonName(data.nickname) || cleanName.split(' ')[0];
+    const cleanEmail = this.normalizeEmail(data.email);
+    const cleanDocument = this.normalizeDocument(data.document);
+
+    // 1. Procura cadastro existente por documento e por e-mail (normalizados)
+    const [userByDoc, userByEmail] = await Promise.all([
+      cleanDocument
+        ? this.prisma.user.findFirst({
+            where: { document: { equals: cleanDocument, mode: 'insensitive' } },
+          })
+        : Promise.resolve(null),
+      cleanEmail
+        ? this.prisma.user.findFirst({
+            where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (userByDoc && userByEmail && userByDoc.id !== userByEmail.id) {
+      throw new ConflictException(
+        `Conflito de cadastro: o documento pertence a "${userByDoc.name}" e o e-mail pertence a "${userByEmail.name}".`,
+      );
+    }
+
+    let student = userByDoc || userByEmail;
+
+    if (student) {
+      // Bloqueia matrícula repetida na mesma turma
+      const alreadyEnrolled = await this.prisma.enrollment.findUnique({
+        where: {
+          userId_classId: {
+            userId: student.id,
+            classId: realClassId,
+          },
+        },
+      });
+
+      if (alreadyEnrolled) {
+        throw new ConflictException(
+          `O aluno "${student.name}" já está matriculado nesta turma.`,
+        );
+      }
+
+      // Complementa campos ainda ausentes no cadastro reaproveitado
+      const updatePatch: any = {};
+      if (!student.document && cleanDocument) updatePatch.document = cleanDocument;
+      if (!student.nickname && cleanNickname) updatePatch.nickname = cleanNickname;
+      if (!student.email && cleanEmail) updatePatch.email = cleanEmail;
+
+      if (Object.keys(updatePatch).length > 0) {
+        student = await this.prisma.user.update({
+          where: { id: student.id },
+          data: updatePatch,
+        });
+      }
+    } else {
+      // Verifica se já existe aluno com o mesmo nome na turma sem documento distinto
+      const sameNameInClass = await this.prisma.enrollment.findFirst({
+        where: {
+          classId: realClassId,
+          user: {
+            name: { equals: cleanName, mode: 'insensitive' },
+          },
+        },
+        include: {
+          user: { select: { name: true, document: true } },
+        },
+      });
+
+      if (sameNameInClass && (!cleanDocument || !sameNameInClass.user.document)) {
+        throw new ConflictException(
+          `Já existe um aluno chamado "${sameNameInClass.user.name}" matriculado nesta turma. Informe um documento distinto caso sejam homônimos.`,
+        );
+      }
+
+      try {
+        student = await this.prisma.user.create({
+          data: {
+            name: cleanName,
+            nickname: cleanNickname,
+            document: cleanDocument,
+            email: cleanEmail,
+            passwordHash: '$2b$10$DefaultHashedPasswordForTeacherAddedStudents...',
+            role: 'ALUNO',
+          },
+        });
+      } catch (error: any) {
+        if (error?.code === 'P2002') {
+          throw new ConflictException(
+            'Já existe um aluno cadastrado com este documento ou e-mail.',
+          );
+        }
+        throw error;
+      }
+    }
+
+    try {
+      return await this.prisma.enrollment.create({
+        data: {
           userId: student.id,
           classId: realClassId,
         },
-      },
-      update: {},
-      create: {
-        userId: student.id,
-        classId: realClassId,
-      },
-      include: { user: true },
-    });
+        include: { user: true },
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new ConflictException(
+          `O aluno "${student.name}" já está matriculado nesta turma.`,
+        );
+      }
+      throw error;
+    }
   }
 
   // ⚡ REMOVER MATRÍCULA DO ALUNO (LIMPEZA TOTAL DO BANCO E DA SALA AO VIVO)
@@ -667,7 +1026,6 @@ export class AcademicService {
             data: { userId: targetUserId },
           });
         } else {
-          // Prioriza PRESENTE se algum dos dois estava presente no dia
           if (att.status === 'PRESENTE' && targetRecord.status !== 'PRESENTE') {
             await tx.attendance.update({
               where: { id: targetRecord.id },
@@ -701,7 +1059,6 @@ export class AcademicService {
             data: { userId: targetUserId, classId: realClassId },
           });
         } else {
-          // Se ambos possuem submissão para a mesma avaliação, preserva a maior nota
           const subGrade = Number(sub.totalScore ?? 0);
           const targetGrade = Number(targetSubmission.totalScore ?? 0);
 
@@ -778,7 +1135,7 @@ export class AcademicService {
       orderBy: { name: 'asc' },
     });
   }
-  
+
   // ⚡ QR CODE DE ACESSO À TURMA
   async getClassQrCode(classId: string, serverIp?: string) {
     const targetClass = await this.prisma.class.findFirst({
@@ -792,12 +1149,13 @@ export class AcademicService {
       throw new NotFoundException('Turma não encontrada para geração do QR Code.');
     }
 
-    const host = (serverIp && serverIp.trim() !== '' && serverIp !== 'localhost')
-      ? serverIp
-      : '192.168.0.10';
+    const host =
+      serverIp && serverIp.trim() !== '' && serverIp !== 'localhost'
+        ? serverIp
+        : '192.168.0.10';
 
     const pinCode = targetClass.code;
-    
+
     const joinUrl = `http://${host}:5173/student/join?code=${encodeURIComponent(pinCode)}&classId=${targetClass.id}`;
 
     const qrCodeImage = await QRCode.toDataURL(joinUrl, {
@@ -817,7 +1175,7 @@ export class AcademicService {
       qrCodeImage,
     };
   }
-  
+
   // =========================================================================
   // ⚡ CÁLCULO DA NOTA CONSOLIDADA COM LEITURA DIRETA DE SUBMISSÕES (ESCALA 0 A 10)
   // =========================================================================
@@ -889,7 +1247,7 @@ export class AcademicService {
           s.userId === student.id ||
           s.user?.id === student.id ||
           s.user?.email?.toLowerCase() === student.email?.toLowerCase() ||
-          s.user?.name?.trim().toLowerCase() === student.name?.trim().toLowerCase()
+          s.user?.name?.trim().toLowerCase() === student.name?.trim().toLowerCase(),
       );
 
       let sumActivityGrades = 0;
@@ -900,7 +1258,7 @@ export class AcademicService {
       studentSubs.forEach((sub: any) => {
         const correct = Number(sub.totalCorrect ?? 0);
         const totalQ = Number(sub.totalQuestions ?? 1) || 1;
-        
+
         let grade = 0.0;
         if (sub.totalScore !== undefined && sub.totalScore !== null) {
           grade = Number(Number(sub.totalScore).toFixed(1));
@@ -936,10 +1294,11 @@ export class AcademicService {
       });
 
       const totalActivitiesCount = examsCompleted.length + quizzesCompleted.length + practicesCompleted.length;
-      
-      const finalGrade = totalActivitiesCount > 0
-        ? Number((sumActivityGrades / totalActivitiesCount).toFixed(1))
-        : 0.0;
+
+      const finalGrade =
+        totalActivitiesCount > 0
+          ? Number((sumActivityGrades / totalActivitiesCount).toFixed(1))
+          : 0.0;
 
       const isApproved = finalGrade >= 7.0;
 
@@ -967,9 +1326,10 @@ export class AcademicService {
 
     const totalStudents = studentsReport.length;
     const approvedCount = studentsReport.filter((s) => s.isApproved).length;
-    const classAverage = totalStudents > 0
-      ? Number((studentsReport.reduce((acc, s) => acc + s.totalGrade, 0) / totalStudents).toFixed(1))
-      : 0.0;
+    const classAverage =
+      totalStudents > 0
+        ? Number((studentsReport.reduce((acc, s) => acc + s.totalGrade, 0) / totalStudents).toFixed(1))
+        : 0.0;
 
     const totalQuizzesCount = studentsReport.reduce((acc, s) => acc + s.quizzesCompleted.length, 0);
     const totalExamsCount = studentsReport.reduce((acc, s) => acc + s.examsCompleted.length, 0);
@@ -1004,24 +1364,23 @@ export class AcademicService {
     }
 
     const cleanInput = userId.trim();
-    const cleanDoc = cleanInput.replace(/\D/g, '');
+    const cleanDoc = this.normalizeDocument(cleanInput);
 
     const userRecords = await (this.prisma.user as any).findMany({
       where: {
         OR: [
           { id: cleanInput },
-          ...(cleanDoc ? [{ document: cleanDoc }] : []),
+          ...(cleanDoc ? [{ document: { equals: cleanDoc, mode: 'insensitive' } }] : []),
           { email: { equals: cleanInput, mode: 'insensitive' } },
-          { email: { startsWith: cleanDoc } },
+          ...(cleanDoc ? [{ email: { startsWith: cleanDoc.toLowerCase() } }] : []),
           { name: { equals: cleanInput, mode: 'insensitive' } },
         ],
       },
     });
 
     const userRecord = userRecords[0] || null;
-    const targetUserIds = userRecords.length > 0 
-      ? userRecords.map((u: any) => u.id) 
-      : [cleanInput];
+    const targetUserIds =
+      userRecords.length > 0 ? userRecords.map((u: any) => u.id) : [cleanInput];
 
     const submissions = await this.prisma.examSubmission.findMany({
       where: {
@@ -1047,15 +1406,18 @@ export class AcademicService {
       orderBy: { submittedAt: 'desc' },
     });
 
-    const subjectsMap = new Map<string, {
-      subjectId: string;
-      subjectName: string;
-      courseName: string;
-      exams: any[];
-      quizzes: any[];
-      practices: any[];
-      totalGradeSum: number;
-    }>();
+    const subjectsMap = new Map<
+      string,
+      {
+        subjectId: string;
+        subjectName: string;
+        courseName: string;
+        exams: any[];
+        quizzes: any[];
+        practices: any[];
+        totalGradeSum: number;
+      }
+    >();
 
     submissions.forEach((sub: any) => {
       const subjectId = sub.quiz?.subjectId || sub.quiz?.subject?.id || 'geral';
@@ -1110,9 +1472,8 @@ export class AcademicService {
 
     const subjectsReport = Array.from(subjectsMap.values()).map((subj) => {
       const totalActivities = subj.exams.length + subj.quizzes.length + subj.practices.length;
-      const finalSubjectGrade = totalActivities > 0
-        ? Number((subj.totalGradeSum / totalActivities).toFixed(1))
-        : 0.0;
+      const finalSubjectGrade =
+        totalActivities > 0 ? Number((subj.totalGradeSum / totalActivities).toFixed(1)) : 0.0;
 
       return {
         subjectId: subj.subjectId,
@@ -1141,29 +1502,101 @@ export class AcademicService {
     return this.getClassQrCode(classId, serverIp);
   }
 
-  // ⚡ ENTRADA POR CÓDIGO DA TURMA ISOLADA PELO CLASS_ID
-  async joinClassByCode(classCode: string, name: string, email: string) {
+  // ⚡ ENTRADA POR CÓDIGO DA TURMA (normaliza dados e evita duplicação de usuário)
+  async joinClassByCode(
+    classCode: string,
+    name: string,
+    email?: string,
+    document?: string,
+    nickname?: string,
+  ) {
     const classEntity = await this.prisma.class.findFirst({
-      where: { code: classCode },
+      where: { code: String(classCode || '').trim() },
     });
 
     if (!classEntity) {
-      throw new NotFoundException('Turma não encontrada com este código. Verifique e tente novamente.');
+      throw new NotFoundException(
+        'Turma não encontrada com este código. Verifique e tente novamente.',
+      );
     }
 
-    let user = await this.prisma.user.findUnique({
-      where: { email },
-    });
+    const cleanName = this.normalizePersonName(name);
+    const cleanNickname = this.normalizePersonName(nickname) || cleanName.split(' ')[0];
+    const cleanEmail = this.normalizeEmail(email);
+    const cleanDocument = this.normalizeDocument(document);
+
+    if (!cleanName) {
+      throw new BadRequestException('Informe seu nome completo.');
+    }
+
+    const [userByDoc, userByEmail] = await Promise.all([
+      cleanDocument
+        ? this.prisma.user.findFirst({
+            where: { document: { equals: cleanDocument, mode: 'insensitive' } },
+          })
+        : Promise.resolve(null),
+      cleanEmail
+        ? this.prisma.user.findFirst({
+            where: { email: { equals: cleanEmail, mode: 'insensitive' } },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (userByDoc && userByEmail && userByDoc.id !== userByEmail.id) {
+      throw new ConflictException(
+        `Conflito de cadastro: o documento pertence a "${userByDoc.name}" e o e-mail pertence a "${userByEmail.name}".`,
+      );
+    }
+
+    let user = userByDoc || userByEmail;
+
+    if (!user && !cleanDocument && !cleanEmail) {
+      const enrolledSameName = await this.prisma.enrollment.findFirst({
+        where: {
+          classId: classEntity.id,
+          user: {
+            name: { equals: cleanName, mode: 'insensitive' },
+          },
+        },
+        include: { user: true },
+      });
+      if (enrolledSameName?.user) {
+        user = enrolledSameName.user;
+      }
+    }
 
     if (!user) {
-      user = await this.prisma.user.create({
-        data: {
-          name,
-          email,
-          role: 'ALUNO',
-          passwordHash: '$2b$10$TemporaryPasswordHashToAutoRegisterStudentSafely',
-        },
-      });
+      try {
+        user = await this.prisma.user.create({
+          data: {
+            name: cleanName,
+            nickname: cleanNickname,
+            email: cleanEmail,
+            document: cleanDocument,
+            role: 'ALUNO',
+            passwordHash: '$2b$10$TemporaryPasswordHashToAutoRegisterStudentSafely',
+          },
+        });
+      } catch (error: any) {
+        if (error?.code === 'P2002') {
+          throw new ConflictException(
+            'Já existe um cadastro com este documento ou e-mail.',
+          );
+        }
+        throw error;
+      }
+    } else {
+      const patch: any = {};
+      if (!user.document && cleanDocument) patch.document = cleanDocument;
+      if (!user.nickname && cleanNickname) patch.nickname = cleanNickname;
+      if (!user.email && cleanEmail) patch.email = cleanEmail;
+
+      if (Object.keys(patch).length > 0) {
+        user = await this.prisma.user.update({
+          where: { id: user.id },
+          data: patch,
+        });
+      }
     }
 
     const existingEnrollment = await this.prisma.enrollment.findUnique({
@@ -1227,12 +1660,15 @@ export class AcademicService {
       throw new NotFoundException('Avaliação não encontrada.');
     }
 
+    const cleanDoc = this.normalizeDocument(body.userId);
+
     // 1. Identifica o usuário
     let userRecord = await (this.prisma.user as any).findFirst({
       where: {
         OR: [
           { id: body.userId },
           { document: body.userId },
+          ...(cleanDoc ? [{ document: { equals: cleanDoc, mode: 'insensitive' } }] : []),
           { email: `${body.userId}@aluno.myclasspluss.com` },
         ],
       },
@@ -1265,19 +1701,21 @@ export class AcademicService {
     }
 
     if (validClassId) {
-      await this.prisma.enrollment.upsert({
-        where: {
-          userId_classId: {
+      await this.prisma.enrollment
+        .upsert({
+          where: {
+            userId_classId: {
+              userId: targetUserId,
+              classId: validClassId,
+            },
+          },
+          create: {
             userId: targetUserId,
             classId: validClassId,
           },
-        },
-        create: {
-          userId: targetUserId,
-          classId: validClassId,
-        },
-        update: {},
-      }).catch(() => {});
+          update: {},
+        })
+        .catch(() => {});
     }
 
     // ⚡ 3. TRAVA DE TENTATIVA ÚNICA
@@ -1289,7 +1727,9 @@ export class AcademicService {
     });
 
     if (existingSubmission) {
-      throw new BadRequestException('Esta avaliação já foi entregue anteriormente e não pode ser refeita.');
+      throw new BadRequestException(
+        'Esta avaliação já foi entregue anteriormente e não pode ser refeita.',
+      );
     }
 
     // ⚡ 4. PONTUAÇÃO UNIFORME: CADA QUESTÃO VALE EXATAMENTE (10.0 / totalQuestions)
@@ -1312,7 +1752,6 @@ export class AcademicService {
       const qTypeStr = String(q.type as any);
 
       if (!isBlank) {
-        // Modalidades de Alternativa Única
         if (qTypeStr === 'TRUE_FALSE' || qTypeStr === 'MULTIPLE_CHOICE') {
           const matchedById = q.options.find((opt) => opt.id === String(rawValue));
           if (matchedById) {
@@ -1330,26 +1769,29 @@ export class AcademicService {
               }
             }
           }
-        } 
-        // ⚡ Modalidade: MULTI_SELECT (Múltipla Seleção)
-        else if (qTypeStr === 'MULTI_SELECT') {
+        } else if (qTypeStr === 'MULTI_SELECT') {
           const targetCorrectIds = q.options.filter((o) => o.isCorrect).map((o) => o.id);
-          const targetCorrectTexts = q.options.filter((o) => o.isCorrect).map((o) => o.text.trim().toLowerCase());
+          const targetCorrectTexts = q.options
+            .filter((o) => o.isCorrect)
+            .map((o) => o.text.trim().toLowerCase());
           const studentSelections: string[] = Array.isArray(rawValue)
             ? rawValue.map((v: any) => String(v).trim().toLowerCase())
             : [String(rawValue).trim().toLowerCase()];
 
           const allExpectedChosen = targetCorrectIds.every(
-            (id, idx) => studentSelections.includes(id.toLowerCase()) || studentSelections.includes(targetCorrectTexts[idx]),
+            (id, idx) =>
+              studentSelections.includes(id.toLowerCase()) ||
+              studentSelections.includes(targetCorrectTexts[idx]),
           );
           const noIncorrectChosen = studentSelections.every((sel) => {
-            return targetCorrectIds.some((id) => id.toLowerCase() === sel) || targetCorrectTexts.includes(sel);
+            return (
+              targetCorrectIds.some((id) => id.toLowerCase() === sel) ||
+              targetCorrectTexts.includes(sel)
+            );
           });
 
           isCorrect = allExpectedChosen && noIncorrectChosen && targetCorrectIds.length > 0;
-        } 
-        // ⚡ Modalidade: MATCHING (Associação de Colunas/Pares)
-        else if (qTypeStr === 'MATCHING') {
+        } else if (qTypeStr === 'MATCHING') {
           let expectedPairs: any[] = [];
           try {
             expectedPairs = Array.isArray((q as any).matchingPairs)
@@ -1361,20 +1803,19 @@ export class AcademicService {
 
           if (expectedPairs.length > 0 && typeof rawValue === 'object') {
             const studentMap = rawValue as { [leftId: string]: string };
-            const correctPairsCount = Object.entries(studentMap).filter(([leftId, rightId]) => leftId === rightId).length;
+            const correctPairsCount = Object.entries(studentMap).filter(
+              ([leftId, rightId]) => leftId === rightId,
+            ).length;
             isCorrect = correctPairsCount === expectedPairs.length;
           }
-        } 
-        // Modalidade: FAST_ANSWER (Digitação de termo)
-        else if (qTypeStr === 'FAST_ANSWER') {
+        } else if (qTypeStr === 'FAST_ANSWER') {
           const cleanAnswer = String(rawValue).trim().toLowerCase();
           const validKeywords = q.options.map((opt) => opt.text.trim().toLowerCase());
           isCorrect = validKeywords.includes(cleanAnswer);
-        } 
-        // Modalidade: SLIDER (Faixa numérica e tolerância)
-        else if (qTypeStr === 'SLIDER') {
+        } else if (qTypeStr === 'SLIDER') {
           try {
-            const conf = typeof q.sliderConfig === 'string' ? JSON.parse(q.sliderConfig) : q.sliderConfig;
+            const conf =
+              typeof q.sliderConfig === 'string' ? JSON.parse(q.sliderConfig) : q.sliderConfig;
             const target = Number(conf?.target ?? 50);
             const tolerance = Number(conf?.tolerance ?? 0);
             const studentVal = Number(rawValue);
@@ -1382,25 +1823,27 @@ export class AcademicService {
           } catch (e) {
             isCorrect = false;
           }
-        } 
-        // Modalidade: PUZZLE (Ordenação sequencial)
-        else if (qTypeStr === 'PUZZLE') {
+        } else if (qTypeStr === 'PUZZLE') {
           const correctOrderTexts = [...q.options]
             .sort((a, b) => (a.correctOrder ?? 0) - (b.correctOrder ?? 0))
             .map((opt) => opt.text.trim().toLowerCase());
           const studentOrderTexts = Array.isArray(rawValue)
-            ? rawValue.map((item: any) => (typeof item === 'string' ? item : item.text || '').trim().toLowerCase())
+            ? rawValue.map((item: any) =>
+                (typeof item === 'string' ? item : item.text || '').trim().toLowerCase(),
+              )
             : [];
-          isCorrect = correctOrderTexts.length > 0 && correctOrderTexts.every((txt, idx) => txt === studentOrderTexts[idx]);
+          isCorrect =
+            correctOrderTexts.length > 0 &&
+            correctOrderTexts.every((txt, idx) => txt === studentOrderTexts[idx]);
         }
       }
 
       if (isCorrect) correctCount += 1;
 
-      const stringifiedAnswer = isBlank 
-        ? 'Em branco' 
-        : typeof rawValue === 'object' 
-        ? JSON.stringify(rawValue) 
+      const stringifiedAnswer = isBlank
+        ? 'Em branco'
+        : typeof rawValue === 'object'
+        ? JSON.stringify(rawValue)
         : String(rawValue);
 
       return {
@@ -1504,7 +1947,7 @@ export class AcademicService {
       orderBy: { submittedAt: 'desc' },
     });
 
-    const uniqueUserSubmissions = new Map<string, typeof submissions[0]>();
+    const uniqueUserSubmissions = new Map<string, (typeof submissions)[0]>();
     for (const sub of submissions) {
       if (enrolledStudentIds.has(sub.userId) && !uniqueUserSubmissions.has(sub.userId)) {
         uniqueUserSubmissions.set(sub.userId, sub);
@@ -1550,7 +1993,7 @@ export class AcademicService {
 
     const questionsHeatmap = (quiz?.questions || []).map((q, idx) => {
       const answersForThisQuestion = submissions.flatMap((s) =>
-        s.answers.filter((a) => a.questionId === q.id)
+        s.answers.filter((a) => a.questionId === q.id),
       );
 
       const totalAnswers = answersForThisQuestion.length;
@@ -1599,12 +2042,12 @@ export class AcademicService {
   async getStudentGrades(userIdentifier: string) {
     if (!userIdentifier) return [];
 
-    const cleanDoc = userIdentifier.replace(/\D/g, '').trim();
+    const cleanDoc = this.normalizeDocument(userIdentifier);
     const matchedUsers = await (this.prisma.user as any).findMany({
       where: {
         OR: [
           { id: userIdentifier },
-          ...(cleanDoc ? [{ document: cleanDoc }] : []),
+          ...(cleanDoc ? [{ document: { equals: cleanDoc, mode: 'insensitive' } }] : []),
           { email: `${userIdentifier}@aluno.myclasspluss.com` },
         ],
       },
@@ -1644,7 +2087,11 @@ export class AcademicService {
   }
 
   // ⚡ SALVAR OU ATUALIZAR A CHAMADA DIÁRIA DA TURMA
-  async saveAttendance(classId: string, date: string, records: { userId: string; status: 'PRESENTE' | 'FALTA' | 'JUSTIFICADO' }[]) {
+  async saveAttendance(
+    classId: string,
+    date: string,
+    records: { userId: string; status: 'PRESENTE' | 'FALTA' | 'JUSTIFICADO' }[],
+  ) {
     const attendanceDate = new Date(date);
 
     const operations = records.map((record) =>
@@ -1665,7 +2112,7 @@ export class AcademicService {
           date: attendanceDate,
           status: record.status,
         },
-      })
+      }),
     );
 
     await this.prisma.$transaction(operations);
@@ -1739,7 +2186,9 @@ export class AcademicService {
           },
           class: {
             id: sub.classId,
-            code: sub.class?.code || (sub.classId ? sub.classId.substring(0, 8).toUpperCase() : 'AVULSO'),
+            code:
+              sub.class?.code ||
+              (sub.classId ? sub.classId.substring(0, 8).toUpperCase() : 'AVULSO'),
           },
           answers: [],
         };
@@ -1810,7 +2259,7 @@ export class AcademicService {
     });
 
     const uniqueClassDays = new Set(
-      allAttendances.map((a) => new Date(a.date).toISOString().split('T')[0])
+      allAttendances.map((a) => new Date(a.date).toISOString().split('T')[0]),
     ).size;
 
     const totalDays = uniqueClassDays > 0 ? uniqueClassDays : 1;
@@ -1881,7 +2330,12 @@ export class AcademicService {
   }
 
   // ⚡ LISTAR QUESTÕES DO BANCO PESSOAL DO PROFESSOR
-  async listPersonalQuestions(teacherId: string, search?: string, tag?: string, onlyFavorites?: boolean) {
+  async listPersonalQuestions(
+    teacherId: string,
+    search?: string,
+    tag?: string,
+    onlyFavorites?: boolean,
+  ) {
     const where: any = { teacherId };
 
     if (onlyFavorites) {

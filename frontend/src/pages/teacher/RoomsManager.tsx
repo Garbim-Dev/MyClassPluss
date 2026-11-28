@@ -1,16 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../services/api';
-import { 
-  DoorClosed, 
-  Plus, 
-  Edit3, 
-  Trash2, 
-  X, 
-  Loader2, 
-  CheckCircle2, 
+import {
+  DoorClosed,
+  Plus,
+  Edit3,
+  Trash2,
+  X,
+  Loader2,
+  CheckCircle2,
   AlertCircle,
   Users,
-  Info
 } from 'lucide-react';
 
 export const RoomsManager: React.FC = () => {
@@ -26,6 +25,7 @@ export const RoomsManager: React.FC = () => {
   const [capacity, setCapacity] = useState<number | ''>('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState('');
 
   // Buscar salas cadastradas
   const fetchRooms = async () => {
@@ -45,11 +45,17 @@ export const RoomsManager: React.FC = () => {
     fetchRooms();
   }, []);
 
+  const handleCloseModal = () => {
+    setIsModalOpen(false);
+    setModalError('');
+  };
+
   const handleOpenCreateModal = () => {
     setEditingId(null);
     setName('');
     setCapacity('');
     setDescription('');
+    setModalError('');
     setIsModalOpen(true);
   };
 
@@ -58,28 +64,43 @@ export const RoomsManager: React.FC = () => {
     setName(room.name);
     setCapacity(room.capacity || '');
     setDescription(room.description || '');
+    setModalError('');
     setIsModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+
     setSubmitting(true);
+    setModalError('');
     setError('');
 
     try {
+      const payload = {
+        name: name.trim(),
+        capacity: Number(capacity) || 0,
+        description: description.trim(),
+      };
+
       if (editingId) {
-        await api.put(`/academic/rooms/${editingId}`, { name, capacity: Number(capacity) || 0, description });
+        await api.put(`/academic/rooms/${editingId}`, payload);
         setSuccessMsg('Ambiente físico atualizado com sucesso!');
       } else {
-        await api.post('/academic/rooms', { name, capacity: Number(capacity) || 0, description });
+        await api.post('/academic/rooms', payload);
         setSuccessMsg('Ambiente físico cadastrado com sucesso!');
       }
 
-      setIsModalOpen(false);
+      handleCloseModal();
       fetchRooms();
       setTimeout(() => setSuccessMsg(''), 3000);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Erro ao salvar ambiente físico.');
+      const rawMsg = err?.response?.data?.message;
+      const message = Array.isArray(rawMsg)
+        ? rawMsg.join(' ')
+        : rawMsg || 'Erro ao salvar ambiente físico.';
+
+      setModalError(message);
     } finally {
       setSubmitting(false);
     }
@@ -149,7 +170,7 @@ export const RoomsManager: React.FC = () => {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {rooms.map((room) => (
-            <div 
+            <div
               key={room.id}
               className="bg-slate-900/80 border border-slate-800 hover:border-slate-700 p-6 rounded-3xl shadow-xl flex flex-col justify-between space-y-4 transition-all"
             >
@@ -204,8 +225,8 @@ export const RoomsManager: React.FC = () => {
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-8 max-w-md w-full space-y-5 shadow-2xl relative">
             <button
               type="button"
-              onClick={() => setIsModalOpen(false)}
-              className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+              onClick={handleCloseModal}
+              className="absolute top-5 right-5 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -219,6 +240,13 @@ export const RoomsManager: React.FC = () => {
               </p>
             </div>
 
+            {modalError && (
+              <div className="p-3.5 bg-red-950/60 border border-red-700/80 rounded-2xl flex items-center gap-2.5 text-red-200 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{modalError}</span>
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-400 mb-1">Nome do Local *</label>
@@ -226,7 +254,10 @@ export const RoomsManager: React.FC = () => {
                   type="text"
                   required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (modalError) setModalError('');
+                  }}
                   placeholder="Ex: Laboratório de Informática 01"
                   className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none"
                 />
@@ -236,8 +267,12 @@ export const RoomsManager: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-400 mb-1">Capacidade (Alunos)</label>
                 <input
                   type="number"
+                  min={0}
                   value={capacity}
-                  onChange={(e) => setCapacity(e.target.value === '' ? '' : Number(e.target.value))}
+                  onChange={(e) => {
+                    setCapacity(e.target.value === '' ? '' : Number(e.target.value));
+                    if (modalError) setModalError('');
+                  }}
                   placeholder="Ex: 30"
                   className="w-full bg-slate-950 border border-slate-800 focus:border-amber-500 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none"
                 />
@@ -257,7 +292,7 @@ export const RoomsManager: React.FC = () => {
               <div className="flex gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={handleCloseModal}
                   className="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold py-3 rounded-xl text-xs transition-colors cursor-pointer border border-slate-700"
                 >
                   Cancelar
