@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import {
@@ -22,7 +22,6 @@ import {
   Palette,
   Check,
   CheckCircle2,
-  HelpCircle,
   Layers,
   Shuffle,
   CheckSquare,
@@ -50,7 +49,7 @@ interface QuestionDetails {
   type: string;
   justification?: string;
   options?: OptionItem[];
-  matchingPairs?: MatchingPairItem[];
+  matchingPairs?: MatchingPairItem[] | string;
   timeLimitSeconds?: number;
   sliderConfig?: any;
 }
@@ -116,13 +115,51 @@ interface InteractiveArenaModalProps {
   sliderUnit?: string;
 }
 
-function shuffleArray<T>(array: T[]): T[] {
+function shuffleArray<T>(array: T[], getKey?: (item: T) => string | number): T[] {
   const result = [...array];
   for (let i = result.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [result[j], result[i]] = [result[j], result[i]];
+    [result[i], result[j]] = [result[j], result[i]];
   }
+
+  // Evita que o sorteio devolva exatamente a mesma ordem original (entregando o gabarito no telão)
+  if (result.length > 1) {
+    const isSameOrder = result.every((item, idx) =>
+      getKey ? getKey(item) === getKey(array[idx]) : item === array[idx],
+    );
+    if (isSameOrder) {
+      const first = result.shift()!;
+      result.push(first);
+    }
+  }
+
   return result;
+}
+
+function parseMatchingPairsSafe(raw?: MatchingPairItem[] | string): MatchingPairItem[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((p, idx) => ({
+      id: String(p.id || idx + 1),
+      left: String(p.left || '').trim(),
+      right: String(p.right || '').trim(),
+    }));
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((p: any, idx: number) => ({
+          id: String(p.id || idx + 1),
+          left: String(p.left || '').trim(),
+          right: String(p.right || '').trim(),
+        }));
+      }
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
@@ -165,7 +202,13 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
 
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [shuffledPuzzleSteps, setShuffledPuzzleSteps] = useState<{ text: string; correctIndex: number }[]>([]);
+  const [shuffledPuzzleSteps, setShuffledPuzzleSteps] = useState<
+    { text: string; correctIndex: number }[]
+  >([]);
+  const [shuffledMatchingRight, setShuffledMatchingRight] = useState<
+    { id: string; text: string }[]
+  >([]);
+
   const audioCtxRef = useRef<AudioContext | null>(null);
   const tensionAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -174,23 +217,33 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
 
   const formatImageUrl = (url?: string | null): string => {
     if (!url) return '';
-    let target = url.trim();
+    const target = url.trim();
 
     if (target.startsWith('http://') || target.startsWith('https://')) {
       try {
         const parsed = new URL(target);
-        return encodeURI(`${window.location.protocol}//${window.location.hostname}:3000${parsed.pathname}${parsed.search}`);
+        return encodeURI(
+          `${window.location.protocol}//${window.location.hostname}:3000${parsed.pathname}${parsed.search}`,
+        );
       } catch (e) {
         return encodeURI(target);
       }
     }
 
     const slash = target.startsWith('/') ? '' : '/';
-    return encodeURI(`${window.location.protocol}//${window.location.hostname}:3000${slash}${target}`);
+    return encodeURI(
+      `${window.location.protocol}//${window.location.hostname}:3000${slash}${target}`,
+    );
   };
 
   const rawImage = quizImage || currentQuestionData?.imageUrl;
   const activeImage = formatImageUrl(rawImage);
+
+  // Resolução segura dos pares da modalidade MATCHING
+  const matchingPairs: MatchingPairItem[] = useMemo(
+    () => parseMatchingPairsSafe(currentQuestionData?.matchingPairs),
+    [currentQuestionData?.matchingPairs],
+  );
 
   // Bloqueia o scroll do body quando a arena abre
   useEffect(() => {
@@ -252,17 +305,37 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
     setShowingStats(false);
   };
 
+  // Embaralhamento do PUZZLE no telão (garante ordem diferente da original)
   useEffect(() => {
-    if (questionType === 'PUZZLE' && currentQuestionData?.options && currentQuestionData.options.length > 0) {
-      const mapped = currentQuestionData.options.map((opt, idx) => ({
-        text: opt.text,
-        correctIndex: opt.correctOrder ?? opt.originalIndex ?? idx,
-      }));
-      setShuffledPuzzleSteps(shuffleArray(mapped));
+    if (questionType === 'PUZZLE') {
+      const sourceSteps =
+        currentQuestionData?.options && currentQuestionData.options.length > 0
+          ? currentQuestionData.options.map((opt, idx) => ({
+              text: opt.text,
+              correctIndex: opt.correctOrder ?? opt.originalIndex ?? idx,
+            }))
+          : [puz1, puz2, puz3, puz4]
+              .filter(Boolean)
+              .map((text, idx) => ({ text, correctIndex: idx }));
+
+      setShuffledPuzzleSteps(shuffleArray(sourceSteps, (s) => `${s.correctIndex}:${s.text}`));
     } else {
       setShuffledPuzzleSteps([]);
     }
-  }, [questionType, currentQuestionIndex, currentQuestionData]);
+  }, [questionType, currentQuestionIndex, currentQuestionData, puz1, puz2, puz3, puz4]);
+
+  // Embaralhamento da Coluna B do MATCHING no telão (evita entregar as respostas alinhadas)
+  useEffect(() => {
+    if (questionType === 'MATCHING' && matchingPairs.length > 0) {
+      const rightItems = matchingPairs.map((p, idx) => ({
+        id: String(p.id || idx + 1),
+        text: p.right,
+      }));
+      setShuffledMatchingRight(shuffleArray(rightItems, (item) => `${item.id}:${item.text}`));
+    } else {
+      setShuffledMatchingRight([]);
+    }
+  }, [questionType, currentQuestionIndex, matchingPairs]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -343,7 +416,13 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
       } catch (e) {}
     }
 
-    if (arenaStage === 'PLAYING' && quizRunning && !showPodium && countdown <= 5 && countdown > 0) {
+    if (
+      arenaStage === 'PLAYING' &&
+      quizRunning &&
+      !showPodium &&
+      countdown <= 5 &&
+      countdown > 0
+    ) {
       const ctx = getAudioContext();
       if (!ctx) return;
       try {
@@ -496,7 +575,13 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
     setArenaStage('WARMUP');
   };
 
-  let parsedSlider = { min: sliderMin, max: sliderMax, target: 50, tolerance: 5, unit: sliderUnit };
+  let parsedSlider = {
+    min: sliderMin,
+    max: sliderMax,
+    target: 50,
+    tolerance: 5,
+    unit: sliderUnit,
+  };
   if (currentQuestionData?.sliderConfig) {
     try {
       const conf =
@@ -512,15 +597,6 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
       };
     } catch (e) {}
   }
-
-  // Resolução dos pares da modalidade MATCHING
-  const matchingPairs: MatchingPairItem[] = currentQuestionData?.matchingPairs
-    ? (Array.isArray(currentQuestionData.matchingPairs)
-        ? currentQuestionData.matchingPairs
-        : typeof currentQuestionData.matchingPairs === 'string'
-        ? JSON.parse(currentQuestionData.matchingPairs)
-        : [])
-    : [];
 
   const renderQuestionBody = () => {
     switch (questionType) {
@@ -627,45 +703,56 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
           </div>
         );
 
-      // 3. MATCHING (ASSOCIAÇÃO DE COLUNAS NO TELÃO)
-      case 'MATCHING':
+      // 3. MATCHING (ASSOCIAÇÃO DE COLUNAS NO TELÃO — COLUNA B EMBARALHADA + TEXTO COMPLETO)
+      case 'MATCHING': {
+        const rightItemsToShow =
+          shuffledMatchingRight.length > 0
+            ? shuffledMatchingRight
+            : matchingPairs.map((p, idx) => ({ id: String(p.id || idx + 1), text: p.right }));
+
         return (
           <div className="w-full space-y-3">
             <div className="flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wider text-teal-400 bg-teal-500/10 border border-teal-500/30 px-3 py-1 rounded-full w-fit mx-auto">
-              <ArrowRightLeft className="w-4 h-4" />
+              <ArrowRightLeft className="w-4 h-4 shrink-0" />
               <span>Associação de Colunas • Conecte os pares no celular</span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-4xl mx-auto">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-5xl mx-auto">
               {/* Coluna A */}
               <div className="space-y-2 bg-slate-950/60 p-4 rounded-2xl border border-slate-800">
                 <span className="text-[11px] font-black uppercase tracking-wider text-teal-400 block text-center mb-1">
                   Coluna A (Termos / Normas)
                 </span>
                 {matchingPairs.map((p, idx) => (
-                  <div key={idx} className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-500/30 flex items-center justify-center font-black text-xs shrink-0">
+                  <div
+                    key={p.id || idx}
+                    className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-start gap-2.5"
+                  >
+                    <span className="w-6 h-6 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-500/30 flex items-center justify-center font-black text-xs shrink-0 mt-0.5">
                       #{idx + 1}
                     </span>
-                    <span className="text-xs md:text-sm font-black text-white uppercase tracking-wide truncate">
+                    <span className="text-xs md:text-sm font-black text-white uppercase tracking-wide whitespace-normal break-words leading-snug text-left flex-1">
                       {p.left}
                     </span>
                   </div>
                 ))}
               </div>
 
-              {/* Coluna B */}
+              {/* Coluna B (Embaralhada para não revelar o gabarito no telão) */}
               <div className="space-y-2 bg-slate-950/60 p-4 rounded-2xl border border-slate-800">
                 <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 block text-center mb-1">
-                  Coluna B (Definições / Relações)
+                  Coluna B (Definições / Relações — Ordem Sorteada)
                 </span>
-                {matchingPairs.map((p, idx) => (
-                  <div key={idx} className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-center gap-2.5">
-                    <span className="w-6 h-6 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center font-black text-xs shrink-0">
+                {rightItemsToShow.map((item, idx) => (
+                  <div
+                    key={`${item.id}-${idx}`}
+                    className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex items-start gap-2.5"
+                  >
+                    <span className="w-6 h-6 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center font-black text-xs shrink-0 mt-0.5">
                       ⇄
                     </span>
-                    <span className="text-xs md:text-sm font-medium text-slate-200 uppercase tracking-wide truncate">
-                      {p.right}
+                    <span className="text-xs md:text-sm font-medium text-slate-200 uppercase tracking-wide whitespace-normal break-words leading-snug text-left flex-1">
+                      {item.text}
                     </span>
                   </div>
                 ))}
@@ -673,6 +760,7 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
             </div>
           </div>
         );
+      }
 
       case 'TRUE_FALSE':
         return (
@@ -692,12 +780,18 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
 
       case 'FAST_ANSWER':
         return (
-          <div className={`w-full ${themeStyles.card} rounded-3xl p-6 text-center space-y-4 shadow-xl backdrop-blur-md`}>
+          <div
+            className={`w-full ${themeStyles.card} rounded-3xl p-6 text-center space-y-4 shadow-xl backdrop-blur-md`}
+          >
             <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center justify-center mx-auto">
               <Keyboard className="w-7 h-7" />
             </div>
             <div className="space-y-1">
-              <h3 className={`text-lg md:text-xl font-black uppercase tracking-wide ${isLight ? 'text-slate-900' : 'text-white'}`}>
+              <h3
+                className={`text-lg md:text-xl font-black uppercase tracking-wide ${
+                  isLight ? 'text-slate-900' : 'text-white'
+                }`}
+              >
                 DIGITE A RESPOSTA NO SEU SMARTPHONE!
               </h3>
               <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
@@ -709,22 +803,30 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
 
       case 'SLIDER':
         return (
-          <div className={`w-full ${themeStyles.card} rounded-3xl p-6 text-center space-y-5 shadow-xl backdrop-blur-md`}>
+          <div
+            className={`w-full ${themeStyles.card} rounded-3xl p-6 text-center space-y-5 shadow-xl backdrop-blur-md`}
+          >
             <div className="flex items-center justify-center gap-2 text-amber-400">
               <Sliders className="w-5 h-5" />
-              <span className="text-xs font-black uppercase tracking-widest">DESLIZE O VALOR CORRETO NO CELULAR</span>
+              <span className="text-xs font-black uppercase tracking-widest">
+                AJUSTE O VALOR CORRETO NO CELULAR
+              </span>
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-black text-slate-300 px-2 font-mono uppercase">
-                <span>MÍN: {parsedSlider.min} {parsedSlider.unit}</span>
-                <span>MÁX: {parsedSlider.max} {parsedSlider.unit}</span>
+                <span>
+                  MÍN: {parsedSlider.min} {parsedSlider.unit}
+                </span>
+                <span>
+                  MÁX: {parsedSlider.max} {parsedSlider.unit}
+                </span>
               </div>
               <div className="h-3.5 bg-slate-950 rounded-full border border-slate-800 overflow-hidden relative">
                 <div className="h-full bg-gradient-to-r from-amber-500/40 via-amber-400 to-amber-500/40 w-full" />
               </div>
             </div>
             <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
-              AJUSTE A RÉGUA NO SMARTPHONE ATÉ A MARCAÇÃO PRECISA...
+              USE A BARRA, OS BOTÕES −/+ OU DIGITE O VALOR EXATO NO SMARTPHONE...
             </p>
           </div>
         );
@@ -738,13 +840,15 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {(shuffledPuzzleSteps.length > 0
                 ? shuffledPuzzleSteps
-                : [puz1, puz2, puz3, puz4].filter(Boolean).map((t, i) => ({ text: t, correctIndex: i }))
+                : [puz1, puz2, puz3, puz4]
+                    .filter(Boolean)
+                    .map((t, i) => ({ text: t, correctIndex: i }))
               ).map((step, idx) => (
                 <div
                   key={idx}
-                  className="p-3.5 rounded-2xl flex items-center gap-3 border bg-slate-900/90 border-purple-500/40 shadow-md min-h-[64px] backdrop-blur-sm"
+                  className="p-3.5 rounded-2xl flex items-start gap-3 border bg-slate-900/90 border-purple-500/40 shadow-md min-h-[64px] backdrop-blur-sm"
                 >
-                  <span className="w-7 h-7 rounded-xl bg-purple-600/30 border border-purple-500/40 text-purple-300 font-black text-xs flex items-center justify-center shrink-0">
+                  <span className="w-7 h-7 rounded-xl bg-purple-600/30 border border-purple-500/40 text-purple-300 font-black text-xs flex items-center justify-center shrink-0 mt-0.5">
                     ?
                   </span>
                   <span className="text-xs md:text-sm font-black text-slate-200 leading-snug break-words whitespace-normal flex-1 uppercase tracking-wide">
@@ -776,7 +880,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
     >
       {/* FUNDO DE ARENA */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none z-0">
-        <div className={`absolute -top-32 left-1/2 -translate-x-1/2 w-[800px] h-[350px] bg-gradient-to-b ${themeStyles.glowTop} blur-[130px] rounded-full`} />
+        <div
+          className={`absolute -top-32 left-1/2 -translate-x-1/2 w-[800px] h-[350px] bg-gradient-to-b ${themeStyles.glowTop} blur-[130px] rounded-full`}
+        />
 
         <div
           className={`absolute inset-0 ${themeStyles.patternOpacity}`}
@@ -794,13 +900,19 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
       </div>
 
       {/* CABEÇALHO DA ARENA */}
-      <header className={`relative z-10 flex items-center justify-between border-b pb-3 shrink-0 ${themeStyles.header} rounded-2xl px-4 py-2.5`}>
+      <header
+        className={`relative z-10 flex items-center justify-between border-b pb-3 shrink-0 ${themeStyles.header} rounded-2xl px-4 py-2.5`}
+      >
         <div className="flex items-center gap-3">
           <div className="p-2 bg-blue-600 text-white rounded-xl shadow-lg">
             <Sparkles className="w-5 h-5" />
           </div>
           <div>
-            <span className={`text-lg md:text-xl font-black uppercase tracking-wider ${isLight ? 'text-slate-900' : 'text-white'}`}>
+            <span
+              className={`text-lg md:text-xl font-black uppercase tracking-wider ${
+                isLight ? 'text-slate-900' : 'text-white'
+              }`}
+            >
               Arena MyClassPluss
             </span>
             {arenaStage === 'PLAYING' && (
@@ -817,7 +929,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
             title="Ordem das perguntas embaralhada aleatoriamente para esta rodada"
           >
             <Shuffle className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="hidden sm:inline uppercase text-[10px] tracking-wider">Ordem Sorteada</span>
+            <span className="hidden sm:inline uppercase text-[10px] tracking-wider">
+              Ordem Sorteada
+            </span>
           </div>
 
           <button
@@ -827,7 +941,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
             title="Modo Apresentação"
           >
             {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            <span className="text-xs font-bold hidden sm:inline">{isFullscreen ? 'Janela' : 'Tela Cheia'}</span>
+            <span className="text-xs font-bold hidden sm:inline">
+              {isFullscreen ? 'Janela' : 'Tela Cheia'}
+            </span>
           </button>
 
           <button
@@ -838,7 +954,11 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
             }}
             className="p-2.5 bg-slate-900/80 border border-slate-700 text-slate-400 hover:text-white rounded-xl cursor-pointer"
           >
-            {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4" />}
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <VolumeX className="w-4 h-4" />
+            )}
           </button>
 
           <button
@@ -861,9 +981,12 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                 <Palette className="w-4 h-4" />
                 <span>Configuração de Apresentação</span>
               </div>
-              <h2 className="text-2xl font-black text-white uppercase tracking-wide">Escolha a Iluminação do Telão</h2>
+              <h2 className="text-2xl font-black text-white uppercase tracking-wide">
+                Escolha a Iluminação do Telão
+              </h2>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Selecione o esquema de cores que oferece o melhor contraste para o projetor ou iluminação da sala.
+                Selecione o esquema de cores que oferece o melhor contraste para o projetor ou
+                iluminação da sala.
               </p>
             </div>
 
@@ -956,7 +1079,11 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
               <span className="text-xs font-black uppercase tracking-widest text-blue-400 bg-blue-500/10 border border-blue-500/30 px-4 py-1 rounded-full inline-block">
                 PREPAREM OS SMARTPHONES
               </span>
-              <h1 className={`text-3xl sm:text-5xl font-black max-w-4xl leading-tight uppercase tracking-wide ${isLight ? 'text-slate-900' : 'text-white'}`}>
+              <h1
+                className={`text-3xl sm:text-5xl font-black max-w-4xl leading-tight uppercase tracking-wide ${
+                  isLight ? 'text-slate-900' : 'text-white'
+                }`}
+              >
                 {quizTitle}
               </h1>
               <p className="text-xs sm:text-sm text-slate-400 font-bold uppercase tracking-wider">
@@ -985,9 +1112,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
         )}
 
         {/* ESTÁGIO 3: ARENA / DEVOLUTIVA / PÓDIO */}
-        {arenaStage === 'PLAYING' && (
-          showingStats ? (
-            <div className="bg-slate-900/95 border border-blue-500/40 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl backdrop-blur-xl animate-fade-in max-w-5xl mx-auto w-full text-center">
+        {arenaStage === 'PLAYING' &&
+          (showingStats ? (
+            <div className="bg-slate-900/95 border border-blue-500/40 rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl backdrop-blur-xl animate-fade-in max-w-5xl mx-auto w-full text-center max-h-[85vh] overflow-y-auto">
               <div className="flex items-center justify-between border-b border-slate-800 pb-4">
                 <div className="text-left space-y-1">
                   <span className="text-[10px] font-black uppercase tracking-wider text-blue-400 bg-blue-500/10 border border-blue-500/30 px-3 py-1 rounded-full inline-block">
@@ -1032,10 +1159,11 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                 };
 
                 const total = Math.max(stats.totalAnswers || answersCount, 1);
-                const correctIdx = quizResults?.correctIndex ?? currentQuestionData?.options?.findIndex((o) => o.isCorrect);
-                
-                // Índices corretos para MULTI_SELECT
-                const correctIndexesList: number[] = 
+                const correctIdx =
+                  quizResults?.correctIndex ??
+                  currentQuestionData?.options?.findIndex((o) => o.isCorrect);
+
+                const correctIndexesList: number[] =
                   quizResults?.correctIndexes ||
                   stats?.correctIndexes ||
                   (currentQuestionData?.options || [])
@@ -1050,13 +1178,14 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   const falsePct = total > 0 ? Math.round((falseCount / total) * 100) : 0;
 
                   const trueOptionInQuestion = currentQuestionData?.options?.find(
-                    (o) => o.text?.trim().toLowerCase() === 'verdadeiro'
+                    (o) => o.text?.trim().toLowerCase() === 'verdadeiro',
                   );
-                  
-                  const isTrueCorrect = stats.isTrueCorrect !== undefined 
-                    ? Boolean(stats.isTrueCorrect) 
-                    : Boolean(trueOptionInQuestion?.isCorrect);
-                  
+
+                  const isTrueCorrect =
+                    stats.isTrueCorrect !== undefined
+                      ? Boolean(stats.isTrueCorrect)
+                      : Boolean(trueOptionInQuestion?.isCorrect);
+
                   const isFalseCorrect = !isTrueCorrect;
 
                   return (
@@ -1067,16 +1196,24 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                             ✓ CORRETA
                           </span>
                         )}
-                        <span className="text-2xl font-black text-white font-mono mb-1">{truePct}%</span>
+                        <span className="text-2xl font-black text-white font-mono mb-1">
+                          {truePct}%
+                        </span>
                         <div className="w-full bg-slate-950 rounded-2xl p-2 flex flex-col justify-end border border-slate-800 h-44">
                           <div
                             style={{ height: `${Math.max(truePct, 12)}%` }}
                             className={`w-full rounded-xl transition-all duration-1000 flex flex-col items-center justify-between py-2 shadow-lg ${
-                              isTrueCorrect ? 'bg-blue-600 ring-2 ring-emerald-400' : 'bg-blue-600/70'
+                              isTrueCorrect
+                                ? 'bg-blue-600 ring-2 ring-emerald-400'
+                                : 'bg-blue-600/70'
                             }`}
                           >
-                            <span className="text-xs font-black text-white/90 uppercase">{trueCount} {trueCount === 1 ? 'VOTO' : 'VOTOS'}</span>
-                            <span className="text-sm md:text-base font-black text-white uppercase tracking-widest">VERDADEIRO</span>
+                            <span className="text-xs font-black text-white/90 uppercase">
+                              {trueCount} {trueCount === 1 ? 'VOTO' : 'VOTOS'}
+                            </span>
+                            <span className="text-sm md:text-base font-black text-white uppercase tracking-widest">
+                              VERDADEIRO
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1087,16 +1224,24 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                             ✓ CORRETA
                           </span>
                         )}
-                        <span className="text-2xl font-black text-white font-mono mb-1">{falsePct}%</span>
+                        <span className="text-2xl font-black text-white font-mono mb-1">
+                          {falsePct}%
+                        </span>
                         <div className="w-full bg-slate-950 rounded-2xl p-2 flex flex-col justify-end border border-slate-800 h-44">
                           <div
                             style={{ height: `${Math.max(falsePct, 12)}%` }}
                             className={`w-full rounded-xl transition-all duration-1000 flex flex-col items-center justify-between py-2 shadow-lg ${
-                              isFalseCorrect ? 'bg-red-600 ring-2 ring-emerald-400' : 'bg-red-600/70'
+                              isFalseCorrect
+                                ? 'bg-red-600 ring-2 ring-emerald-400'
+                                : 'bg-red-600/70'
                             }`}
                           >
-                            <span className="text-xs font-black text-white/90 uppercase">{falseCount} {falseCount === 1 ? 'VOTO' : 'VOTOS'}</span>
-                            <span className="text-sm md:text-base font-black text-white uppercase tracking-widest">FALSO</span>
+                            <span className="text-xs font-black text-white/90 uppercase">
+                              {falseCount} {falseCount === 1 ? 'VOTO' : 'VOTOS'}
+                            </span>
+                            <span className="text-sm md:text-base font-black text-white uppercase tracking-widest">
+                              FALSO
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1106,12 +1251,19 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
 
                 // 2. SLIDER NUMÉRICO
                 if (questionType === 'SLIDER') {
-                  const targetVal = stats.sliderTarget !== undefined ? stats.sliderTarget : parsedSlider.target;
+                  const targetVal =
+                    stats.sliderTarget !== undefined ? stats.sliderTarget : parsedSlider.target;
                   const minVal = stats.sliderMin !== undefined ? stats.sliderMin : parsedSlider.min;
                   const maxVal = stats.sliderMax !== undefined ? stats.sliderMax : parsedSlider.max;
-                  const unitStr = stats.sliderUnit !== undefined ? stats.sliderUnit : parsedSlider.unit;
-                  const toleranceVal = stats.sliderTolerance !== undefined ? stats.sliderTolerance : parsedSlider.tolerance;
-                  const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
+                  const unitStr =
+                    stats.sliderUnit !== undefined ? stats.sliderUnit : parsedSlider.unit;
+                  const toleranceVal =
+                    stats.sliderTolerance !== undefined
+                      ? stats.sliderTolerance
+                      : parsedSlider.tolerance;
+                  const accuracy =
+                    stats.accuracyRate ??
+                    (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
 
                   return (
                     <div className="max-w-xl mx-auto py-6 space-y-6 text-center animate-fade-in">
@@ -1121,13 +1273,16 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                         </span>
                         <div className="text-6xl font-black text-white font-mono">{accuracy}%</div>
                         <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
-                          {stats.totalCorrect ?? 0} DE {total} PARTICIPANTES ACERTARAM DENTRO DA MARGEM
+                          {stats.totalCorrect ?? 0} DE {total} PARTICIPANTES ACERTARAM DENTRO DA
+                          MARGEM
                         </p>
                       </div>
 
                       <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl flex items-center justify-around">
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">FAIXA ACEITA</span>
+                          <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">
+                            FAIXA ACEITA
+                          </span>
                           <strong className="text-slate-200 text-sm font-mono font-black uppercase">
                             {minVal} A {maxVal} {unitStr}
                           </strong>
@@ -1139,7 +1294,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                         </div>
                         <div className="h-8 w-px bg-slate-800" />
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">GABARITO / VALOR ALVO</span>
+                          <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">
+                            GABARITO / VALOR ALVO
+                          </span>
                           <strong className="text-amber-400 text-2xl font-mono font-black uppercase">
                             {targetVal} {unitStr}
                           </strong>
@@ -1149,22 +1306,26 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   );
                 }
 
-                // 3. DEVOLUTIVA DE MATCHING (ASSOCIAÇÃO DE COLUNAS)
+                // 3. DEVOLUTIVA DE MATCHING (GABARITO ALINHADO E TEXTO COMPLETO)
                 if (questionType === 'MATCHING') {
-                  const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
-                  const pairsToDisplay = stats.matchingPairs && stats.matchingPairs.length > 0
-                    ? stats.matchingPairs
-                    : matchingPairs;
+                  const accuracy =
+                    stats.accuracyRate ??
+                    (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
+                  const pairsToDisplay =
+                    stats.matchingPairs && stats.matchingPairs.length > 0
+                      ? stats.matchingPairs
+                      : matchingPairs;
 
                   return (
-                    <div className="max-w-3xl mx-auto py-4 space-y-6 text-center animate-fade-in">
+                    <div className="max-w-4xl mx-auto py-4 space-y-6 text-center animate-fade-in">
                       <div className="p-6 bg-slate-950/80 border border-teal-500/40 rounded-3xl shadow-xl space-y-2">
                         <span className="text-xs font-black uppercase text-teal-300 tracking-wider flex items-center justify-center gap-1.5">
                           <ArrowRightLeft className="w-4 h-4" /> TAXA DE ASSOCIAÇÃO CORRETA DA TURMA
                         </span>
                         <div className="text-6xl font-black text-white font-mono">{accuracy}%</div>
                         <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
-                          {stats.totalCorrect ?? 0} DE {total} ALUNOS CONECTARAM TODOS OS PARES PERFEITAMENTE
+                          {stats.totalCorrect ?? 0} DE {total} ALUNOS CONECTARAM TODOS OS PARES
+                          PERFEITAMENTE
                         </p>
                       </div>
 
@@ -1172,17 +1333,19 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                         <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 block text-center">
                           GABARITO OFICIAL DAS ASSOCIAÇÕES (COLUNA A ⇄ COLUNA B):
                         </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                           {pairsToDisplay.map((p, pIdx) => (
                             <div
                               key={pIdx}
-                              className="bg-slate-950 border border-teal-500/30 p-3 rounded-2xl flex items-center justify-between gap-2 shadow-md"
+                              className="bg-slate-950 border border-teal-500/30 p-3.5 rounded-2xl flex items-start justify-between gap-2.5 shadow-md"
                             >
-                              <span className="text-xs font-black text-teal-300 uppercase tracking-wide truncate">
+                              <span className="text-xs font-black text-teal-300 uppercase tracking-wide whitespace-normal break-words leading-snug flex-1">
                                 {p.left}
                               </span>
-                              <span className="text-xs text-slate-500 font-bold">⇄</span>
-                              <span className="text-xs font-bold text-slate-200 uppercase tracking-wide truncate">
+                              <span className="text-xs text-slate-500 font-bold shrink-0 pt-0.5">
+                                ⇄
+                              </span>
+                              <span className="text-xs font-bold text-slate-200 uppercase tracking-wide whitespace-normal break-words leading-snug flex-1 text-right">
                                 {p.right}
                               </span>
                             </div>
@@ -1193,31 +1356,36 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   );
                 }
 
-                // ⚡ 4. PUZZLE / ORDENAÇÃO (ORDEM OFICIAL CORRETA DO GABARITO)
+                // 4. PUZZLE / ORDENAÇÃO (ORDEM OFICIAL CORRETA DO GABARITO + TEXTO COMPLETO)
                 if (questionType === 'PUZZLE') {
-                  const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
-                  
-                  // ⚡ Garante ordenação estrita do 1º ao 4º baseado em correctOrder / originalIndex
-                  const sortedOptions = [...(currentQuestionData?.options || [])].sort((a: any, b: any) => {
-                    const orderA = Number(a.correctOrder ?? a.originalIndex ?? 0);
-                    const orderB = Number(b.correctOrder ?? b.originalIndex ?? 0);
-                    return orderA - orderB;
-                  });
+                  const accuracy =
+                    stats.accuracyRate ??
+                    (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
+
+                  const sortedOptions = [...(currentQuestionData?.options || [])].sort(
+                    (a: any, b: any) => {
+                      const orderA = Number(a.correctOrder ?? a.originalIndex ?? 0);
+                      const orderB = Number(b.correctOrder ?? b.originalIndex ?? 0);
+                      return orderA - orderB;
+                    },
+                  );
 
                   const officialOrder = sortedOptions.map((o) => o.text);
-                  const displayOrder = officialOrder.length > 0 
-                    ? officialOrder 
-                    : [puz1, puz2, puz3, puz4].filter(Boolean);
+                  const displayOrder =
+                    officialOrder.length > 0
+                      ? officialOrder
+                      : [puz1, puz2, puz3, puz4].filter(Boolean);
 
                   return (
-                    <div className="max-w-3xl mx-auto py-4 space-y-6 text-center">
+                    <div className="max-w-4xl mx-auto py-4 space-y-6 text-center">
                       <div className="p-6 bg-slate-950/80 border border-purple-500/40 rounded-3xl shadow-xl space-y-2">
                         <span className="text-xs font-black uppercase text-purple-300 tracking-wider flex items-center justify-center gap-1.5">
                           <Layers className="w-4 h-4" /> DOMÍNIO DA SEQUÊNCIA CORRETA
                         </span>
                         <div className="text-6xl font-black text-white font-mono">{accuracy}%</div>
                         <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
-                          {stats.totalCorrect ?? 0} DE {total} ALUNOS ACERTARAM A ORDENAÇÃO DE PONTA A PONTA
+                          {stats.totalCorrect ?? 0} DE {total} ALUNOS ACERTARAM A ORDENAÇÃO DE PONTA
+                          A PONTA
                         </p>
                       </div>
 
@@ -1225,16 +1393,18 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                         <span className="text-[11px] font-black uppercase tracking-wider text-slate-400 block text-center">
                           GABARITO OFICIAL DO PROCEDIMENTO (1º AO 4º):
                         </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           {displayOrder.map((stepText, idx) => (
                             <div
                               key={idx}
-                              className="bg-slate-950 border border-purple-500/30 p-3 rounded-2xl flex items-center gap-2.5 shadow-md"
+                              className="bg-slate-950 border border-purple-500/30 p-3 rounded-2xl flex items-start gap-2.5 shadow-md"
                             >
-                              <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                              <span className="w-6 h-6 rounded-lg bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">
                                 {idx + 1}º
                               </span>
-                              <span className="text-xs font-black text-slate-200 truncate uppercase tracking-wide">{stepText}</span>
+                              <span className="text-xs font-black text-slate-200 whitespace-normal break-words leading-snug uppercase tracking-wide flex-1">
+                                {stepText}
+                              </span>
                             </div>
                           ))}
                         </div>
@@ -1245,8 +1415,12 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
 
                 // 5. RESPOSTA CURTA
                 if (questionType === 'FAST_ANSWER') {
-                  const accuracy = stats.accuracyRate ?? (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
-                  const acceptedTerms = (currentQuestionData?.options || []).map((o) => o.text).filter(Boolean);
+                  const accuracy =
+                    stats.accuracyRate ??
+                    (total > 0 ? Math.round(((stats.totalCorrect ?? 0) / total) * 100) : 0);
+                  const acceptedTerms = (currentQuestionData?.options || [])
+                    .map((o) => o.text)
+                    .filter(Boolean);
 
                   return (
                     <div className="max-w-xl mx-auto py-6 space-y-6 text-center">
@@ -1256,14 +1430,19 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                         </span>
                         <div className="text-6xl font-black text-white font-mono">{accuracy}%</div>
                         <p className="text-xs text-slate-400 uppercase font-bold tracking-wider">
-                          {stats.totalCorrect ?? 0} DE {total} ALUNOS RESPONDERAM O TERMO TÉCNICO CORRETO
+                          {stats.totalCorrect ?? 0} DE {total} ALUNOS RESPONDERAM O TERMO TÉCNICO
+                          CORRETO
                         </p>
                       </div>
 
                       <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl text-center space-y-1">
-                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">TERMOS OFICIAIS ACEITOS:</span>
+                        <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                          TERMOS OFICIAIS ACEITOS:
+                        </span>
                         <p className="text-sm font-black text-emerald-400 font-mono uppercase tracking-wide">
-                          {acceptedTerms.length > 0 ? acceptedTerms.join(' • ') : 'GABARITO REGISTRADO NO SISTEMA'}
+                          {acceptedTerms.length > 0
+                            ? acceptedTerms.join(' • ')
+                            : 'GABARITO REGISTRADO NO SISTEMA'}
                         </p>
                       </div>
                     </div>
@@ -1278,37 +1457,37 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                 const pctGreen = Math.round((stats.green / total) * 100);
 
                 const bars = [
-                  { 
-                    label: '▲', 
-                    text: optRed, 
-                    count: stats.red, 
-                    pct: pctRed, 
-                    bg: 'bg-red-600', 
-                    isCorrect: isMultiSelect ? correctIndexesList.includes(0) : correctIdx === 0 
+                  {
+                    label: '▲',
+                    text: optRed,
+                    count: stats.red,
+                    pct: pctRed,
+                    bg: 'bg-red-600',
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(0) : correctIdx === 0,
                   },
-                  { 
-                    label: '◆', 
-                    text: optBlue, 
-                    count: stats.blue, 
-                    pct: pctBlue, 
-                    bg: 'bg-blue-600', 
-                    isCorrect: isMultiSelect ? correctIndexesList.includes(1) : correctIdx === 1 
+                  {
+                    label: '◆',
+                    text: optBlue,
+                    count: stats.blue,
+                    pct: pctBlue,
+                    bg: 'bg-blue-600',
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(1) : correctIdx === 1,
                   },
-                  { 
-                    label: '●', 
-                    text: optYellow, 
-                    count: stats.yellow, 
-                    pct: pctYellow, 
-                    bg: 'bg-amber-500', 
-                    isCorrect: isMultiSelect ? correctIndexesList.includes(2) : correctIdx === 2 
+                  {
+                    label: '●',
+                    text: optYellow,
+                    count: stats.yellow,
+                    pct: pctYellow,
+                    bg: 'bg-amber-500',
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(2) : correctIdx === 2,
                   },
-                  { 
-                    label: '■', 
-                    text: optGreen, 
-                    count: stats.green, 
-                    pct: pctGreen, 
-                    bg: 'bg-emerald-600', 
-                    isCorrect: isMultiSelect ? correctIndexesList.includes(3) : correctIdx === 3 
+                  {
+                    label: '■',
+                    text: optGreen,
+                    count: stats.green,
+                    pct: pctGreen,
+                    bg: 'bg-emerald-600',
+                    isCorrect: isMultiSelect ? correctIndexesList.includes(3) : correctIdx === 3,
                   },
                 ];
 
@@ -1367,7 +1546,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   <span>{hasNextQuestion ? 'CLASSIFICAÇÃO PARCIAL' : '🏆 PÓDIO FINAL DA ARENA'}</span>
                 </div>
                 <h2 className="text-2xl md:text-3xl font-black text-white uppercase tracking-wide">
-                  {hasNextQuestion ? 'LÍDERES DA RODADA' : 'PARABÉNS AOS VENCEDORES DO TREINAMENTO!'}
+                  {hasNextQuestion
+                    ? 'LÍDERES DA RODADA'
+                    : 'PARABÉNS AOS VENCEDORES DO TREINAMENTO!'}
                 </h2>
               </div>
 
@@ -1377,9 +1558,13 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   {top2 && (
                     <div className="flex-1 max-w-[180px] flex flex-col items-center animate-fade-in">
                       <div className="text-center mb-2 space-y-0.5">
-                        <span className="text-xs font-black text-slate-200 truncate max-w-[140px] block uppercase">{top2.userName}</span>
-                        <span className="text-xs font-black text-slate-400">{Number(top2.score ?? 0).toLocaleString('pt-BR')} PTS</span>
-                        
+                        <span className="text-xs font-black text-slate-200 truncate max-w-[140px] block uppercase">
+                          {top2.userName}
+                        </span>
+                        <span className="text-xs font-black text-slate-400">
+                          {Number(top2.score ?? 0).toLocaleString('pt-BR')} PTS
+                        </span>
+
                         {top2.streak >= 2 && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-gradient-to-r from-orange-500 to-amber-500 text-white px-2 py-0.5 rounded-full shadow-md animate-pulse mt-0.5">
                             🔥 {top2.streak}X COMBO
@@ -1397,10 +1582,16 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   {top1 && (
                     <div className="flex-1 max-w-[200px] flex flex-col items-center animate-bounce-subtle z-10">
                       <div className="text-center mb-2 space-y-0.5">
-                        <span className="inline-block p-1 bg-amber-500/20 rounded-full text-amber-400 mb-0.5 animate-pulse">👑</span>
-                        <span className="text-sm font-black text-amber-300 truncate max-w-[160px] block uppercase">{top1.userName}</span>
-                        <span className="text-sm font-black text-amber-400">{Number(top1.score ?? 0).toLocaleString('pt-BR')} PTS</span>
-                        
+                        <span className="inline-block p-1 bg-amber-500/20 rounded-full text-amber-400 mb-0.5 animate-pulse">
+                          👑
+                        </span>
+                        <span className="text-sm font-black text-amber-300 truncate max-w-[160px] block uppercase">
+                          {top1.userName}
+                        </span>
+                        <span className="text-sm font-black text-amber-400">
+                          {Number(top1.score ?? 0).toLocaleString('pt-BR')} PTS
+                        </span>
+
                         {top1.streak >= 2 && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-gradient-to-r from-orange-500 to-amber-500 text-white px-2 py-0.5 rounded-full shadow-md animate-pulse mt-0.5">
                             🔥 {top1.streak}X COMBO
@@ -1418,9 +1609,13 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   {top3 && (
                     <div className="flex-1 max-w-[180px] flex flex-col items-center animate-fade-in">
                       <div className="text-center mb-2 space-y-0.5">
-                        <span className="text-xs font-black text-slate-200 truncate max-w-[140px] block uppercase">{top3.userName}</span>
-                        <span className="text-xs font-black text-slate-400">{Number(top3.score ?? 0).toLocaleString('pt-BR')} PTS</span>
-                        
+                        <span className="text-xs font-black text-slate-200 truncate max-w-[140px] block uppercase">
+                          {top3.userName}
+                        </span>
+                        <span className="text-xs font-black text-slate-400">
+                          {Number(top3.score ?? 0).toLocaleString('pt-BR')} PTS
+                        </span>
+
                         {top3.streak >= 2 && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-gradient-to-r from-orange-500 to-amber-500 text-white px-2 py-0.5 rounded-full shadow-md animate-pulse mt-0.5">
                             🔥 {top3.streak}X COMBO
@@ -1444,13 +1639,19 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                       key={student.userId}
                       className={
                         'flex items-center justify-between p-3 rounded-xl border transition-all ' +
-                        (student.isApproved ? 'bg-emerald-950/30 border-emerald-500/40' : 'bg-slate-950/80 border-slate-800')
+                        (student.isApproved
+                          ? 'bg-emerald-950/30 border-emerald-500/40'
+                          : 'bg-slate-950/80 border-slate-800')
                       }
                     >
                       <div className="flex items-center gap-3">
-                        <span className="w-6 font-black text-slate-400 text-sm">#{student.rank}</span>
-                        <span className="font-black text-white text-xs md:text-sm uppercase tracking-wide">{student.userName}</span>
-                        
+                        <span className="w-6 font-black text-slate-400 text-sm">
+                          #{student.rank}
+                        </span>
+                        <span className="font-black text-white text-xs md:text-sm uppercase tracking-wide">
+                          {student.userName}
+                        </span>
+
                         {student.streak >= 2 && (
                           <span className="inline-flex items-center gap-0.5 text-[9px] font-black uppercase bg-gradient-to-r from-orange-500/20 to-red-500/20 border border-orange-500/40 text-orange-400 px-1.5 py-0.5 rounded-full animate-pulse">
                             🔥 {student.streak}X
@@ -1458,7 +1659,10 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                         )}
 
                         {student.teamName && (
-                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded text-white uppercase tracking-wider" style={{ backgroundColor: student.teamColor || '#6366f1' }}>
+                          <span
+                            className="text-[9px] font-black px-1.5 py-0.5 rounded text-white uppercase tracking-wider"
+                            style={{ backgroundColor: student.teamColor || '#6366f1' }}
+                          >
                             {student.teamName}
                           </span>
                         )}
@@ -1470,7 +1674,8 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                           </span>
                         )}
                         <span className="text-sm font-black text-amber-300 font-mono">
-                          {Number(student.score ?? 0).toLocaleString('pt-BR')} <span className="text-xs font-normal text-slate-400">PTS</span>
+                          {Number(student.score ?? 0).toLocaleString('pt-BR')}{' '}
+                          <span className="text-xs font-normal text-slate-400">PTS</span>
                         </span>
                       </div>
                     </div>
@@ -1485,7 +1690,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                     onClick={onNextQuestion}
                     className="bg-emerald-600 hover:bg-emerald-500 text-white font-black px-6 py-3 rounded-xl text-xs shadow-lg shadow-emerald-600/30 flex items-center gap-2 cursor-pointer animate-pulse uppercase tracking-wider"
                   >
-                    <span>Próxima Questão ({currentQuestionIndex + 2} de {totalQuestions})</span>
+                    <span>
+                      Próxima Questão ({currentQuestionIndex + 2} de {totalQuestions})
+                    </span>
                     <SkipForward className="w-4 h-4" />
                   </button>
                 ) : (
@@ -1516,11 +1723,15 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
             </div>
           ) : (
             <div className="flex flex-col justify-between h-full max-h-[82vh] space-y-3">
-              <div className={`flex items-center justify-between border px-4 py-2.5 rounded-2xl shrink-0 ${themeStyles.card}`}>
+              <div
+                className={`flex items-center justify-between border px-4 py-2.5 rounded-2xl shrink-0 ${themeStyles.card}`}
+              >
                 <div className="flex items-center gap-3">
                   <div
                     className={`w-10 h-10 rounded-xl border flex items-center justify-center font-black text-lg ${
-                      countdown <= 5 ? 'bg-red-500/20 border-red-500 text-red-400 animate-bounce' : 'bg-blue-600/20 border-blue-500 text-blue-400'
+                      countdown <= 5
+                        ? 'bg-red-500/20 border-red-500 text-red-400 animate-bounce'
+                        : 'bg-blue-600/20 border-blue-500 text-blue-400'
                     }`}
                   >
                     {countdown}s
@@ -1528,7 +1739,9 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                   <div className="w-36 sm:w-48 bg-slate-950 h-2 rounded-full overflow-hidden border border-slate-800">
                     <div
                       className={`h-full transition-all duration-1000 ${
-                        countdown <= 5 ? 'bg-red-500' : 'bg-gradient-to-r from-blue-500 to-indigo-500'
+                        countdown <= 5
+                          ? 'bg-red-500'
+                          : 'bg-gradient-to-r from-blue-500 to-indigo-500'
                       }`}
                       style={{ width: `${progressPercent}%` }}
                     />
@@ -1547,31 +1760,42 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                 )}
 
                 <div className="flex items-center gap-2">
-                  <span className={`text-xs font-black uppercase tracking-wider ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                    <strong className="text-emerald-500">{answersCount}</strong>/{totalStudents} RESPOSTAS
+                  <span
+                    className={`text-xs font-black uppercase tracking-wider ${
+                      isLight ? 'text-slate-900' : 'text-white'
+                    }`}
+                  >
+                    <strong className="text-emerald-500">{answersCount}</strong>/{totalStudents}{' '}
+                    RESPOSTAS
                   </span>
                   <Users className="w-4 h-4 text-emerald-500" />
                 </div>
               </div>
 
               {/* Bloco de Enunciado da Pergunta */}
-              <div className={`border px-6 py-4 rounded-2xl shrink-0 text-center ${themeStyles.card}`}>
-                <h1 className={`text-lg md:text-2xl font-black leading-snug break-words uppercase tracking-wide ${isLight ? 'text-slate-900' : 'text-white'}`}>
+              <div
+                className={`border px-6 py-4 rounded-2xl shrink-0 text-center ${themeStyles.card}`}
+              >
+                <h1
+                  className={`text-lg md:text-2xl font-black leading-snug break-words uppercase tracking-wide ${
+                    isLight ? 'text-slate-900' : 'text-white'
+                  }`}
+                >
                   {quizQuestion}
                 </h1>
               </div>
 
-              <div className="flex-1 min-h-0 flex items-center justify-center">
+              <div className="flex-1 min-h-0 overflow-y-auto flex items-center justify-center py-1 pr-1">
                 {activeImage ? (
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 w-full h-full items-center">
-                    <div className="md:col-span-5 flex items-center justify-center h-full max-h-[42vh]">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 w-full items-center">
+                    <div className="md:col-span-5 flex items-center justify-center max-h-[42vh]">
                       <img
                         src={activeImage}
                         alt="Esquema Ilustrativo"
                         onError={(e) => {
                           (e.target as HTMLImageElement).style.display = 'none';
                         }}
-                        className="max-h-full max-w-full object-contain rounded-2xl border border-slate-700 shadow-2xl bg-slate-950/60 p-1.5"
+                        className="max-h-[42vh] max-w-full object-contain rounded-2xl border border-slate-700 shadow-2xl bg-slate-950/60 p-1.5"
                       />
                     </div>
                     <div className="md:col-span-7 flex items-center justify-center w-full">
@@ -1579,29 +1803,32 @@ export const InteractiveArenaModal: React.FC<InteractiveArenaModalProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="w-full flex items-center justify-center max-w-4xl mx-auto">
+                  <div className="w-full flex items-center justify-center max-w-5xl mx-auto">
                     {renderQuestionBody()}
                   </div>
                 )}
               </div>
             </div>
-          )
-        )}
+          ))}
       </main>
 
       {/* RODAPÉ */}
-      <footer className={`relative z-10 flex items-center justify-between border-t pt-2 text-[10px] shrink-0 ${themeStyles.footer} rounded-xl px-4 py-2`}>
+      <footer
+        className={`relative z-10 flex items-center justify-between border-t pt-2 text-[10px] shrink-0 ${themeStyles.footer} rounded-xl px-4 py-2`}
+      >
         <div className="flex items-center gap-3">
           <span className="uppercase font-bold">MyClassPluss • Apresentação de Telão</span>
           <span className="hidden sm:inline text-slate-500">•</span>
           <span className="hidden sm:inline font-mono text-slate-400">
-            Atalhos: <strong className="text-white font-bold">[Espaço]</strong> Avançar/Ação • <strong className="text-white font-bold">[F]</strong> Tela Cheia • <strong className="text-white font-bold">[M]</strong> Mudo
+            Atalhos: <strong className="text-white font-bold">[Espaço]</strong> Avançar/Ação •{' '}
+            <strong className="text-white font-bold">[F]</strong> Tela Cheia •{' '}
+            <strong className="text-white font-bold">[M]</strong> Mudo
           </span>
         </div>
         <span className="uppercase font-bold">Pressione ESC para sair da tela cheia</span>
       </footer>
     </div>,
-    document.body
+    document.body,
   );
 };
 

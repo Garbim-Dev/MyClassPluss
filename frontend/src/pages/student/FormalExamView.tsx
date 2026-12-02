@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../../services/api';
 import { useFormAutoSave } from '../../hooks/useFormAutoSave';
+import { PrecisionSlider } from '../../components/PrecisionSlider';
+import { formatPersonName } from '../../utils/formatters';
 import {
   Clock,
   Send,
@@ -47,6 +49,37 @@ const shuffleArray = (array: any[]) => {
     shuffled[1] = temp;
   }
   return shuffled;
+};
+
+// Leitura segura da configuração do controle deslizante
+const parseSliderConfig = (rawConfig: any) => {
+  if (!rawConfig) return { min: 0, max: 100, target: 50, tolerance: 0, step: 1, unit: '' };
+  try {
+    const parsed = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
+    const min = Number(parsed.min ?? 0);
+    const max = Number(parsed.max ?? 100);
+    const step = Number(parsed.step ?? 1);
+    return {
+      min: Number.isNaN(min) ? 0 : min,
+      max: Number.isNaN(max) ? 100 : max,
+      target: Number(parsed.target ?? 50),
+      tolerance: Number(parsed.tolerance ?? 0),
+      step: !Number.isNaN(step) && step > 0 ? step : 1,
+      unit: parsed.unit || '',
+    };
+  } catch {
+    return { min: 0, max: 100, target: 50, tolerance: 0, step: 1, unit: '' };
+  }
+};
+
+// Ponto médio inicial alinhado ao passo (step)
+const getDefaultSliderMid = (min: number, max: number, step: number): number => {
+  const safeStep = step > 0 ? step : 1;
+  const decimals = String(safeStep).includes('.') ? String(safeStep).split('.')[1].length : 0;
+  const rawMid = (min + max) / 2;
+  const snapped = Math.round(rawMid / safeStep) * safeStep;
+  const clamped = Math.min(max, Math.max(min, snapped));
+  return Number(clamped.toFixed(decimals));
 };
 
 // Normalizador seguro de pares de associação (MATCHING)
@@ -162,24 +195,28 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
         setTimeLeft(saved.timeLeft);
       }
     },
-    Boolean(feedbackResult)
+    Boolean(feedbackResult),
   );
 
   const formatImageUrl = (url?: string | null): string => {
     if (!url) return '';
-    let target = url.trim();
+    const target = url.trim();
 
     if (target.startsWith('http://') || target.startsWith('https://')) {
       try {
         const parsed = new URL(target);
-        return encodeURI(`${window.location.protocol}//${window.location.hostname}:3000${parsed.pathname}${parsed.search}`);
+        return encodeURI(
+          `${window.location.protocol}//${window.location.hostname}:3000${parsed.pathname}${parsed.search}`,
+        );
       } catch (e) {
         return encodeURI(target);
       }
     }
 
     const slash = target.startsWith('/') ? '' : '/';
-    return encodeURI(`${window.location.protocol}//${window.location.hostname}:3000${slash}${target}`);
+    return encodeURI(
+      `${window.location.protocol}//${window.location.hostname}:3000${slash}${target}`,
+    );
   };
 
   useEffect(() => {
@@ -217,7 +254,11 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
 
     if (finalQuestions.length === 0 || finalQuestions.length !== rawQuestions.length) {
       const clonedQuestions = rawQuestions.map((q: any) => {
-        if ((q.type === 'MULTIPLE_CHOICE' || q.type === 'MULTI_SELECT') && q.options && q.options.length > 1) {
+        if (
+          (q.type === 'MULTIPLE_CHOICE' || q.type === 'MULTI_SELECT') &&
+          q.options &&
+          q.options.length > 1
+        ) {
           return {
             ...q,
             options: shuffleArray(q.options),
@@ -243,15 +284,21 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
         const mapped = q.options.map((opt: any, idx: number) => ({
           ...opt,
           id: opt.id || `opt_${q.id}_${idx}`,
-          correctOrder: opt.correctOrder !== undefined && opt.correctOrder !== null ? Number(opt.correctOrder) : idx,
+          correctOrder:
+            opt.correctOrder !== undefined && opt.correctOrder !== null
+              ? Number(opt.correctOrder)
+              : idx,
         }));
 
         if (answers[q.id] && Array.isArray(answers[q.id])) {
           const cachedIds = answers[q.id];
           const restored = cachedIds
-            .map((val: any) => mapped.find((m: any) => m.id === val || m.correctOrder === val || m.text === val))
+            .map((val: any) =>
+              mapped.find((m: any) => m.id === val || m.correctOrder === val || m.text === val),
+            )
             .filter(Boolean);
-          initialPuzzles[q.id] = restored.length === mapped.length ? restored : shuffleArray(mapped);
+          initialPuzzles[q.id] =
+            restored.length === mapped.length ? restored : shuffleArray(mapped);
         } else {
           initialPuzzles[q.id] = shuffleArray(mapped);
         }
@@ -299,7 +346,9 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     if (!selectedMatchingLeftId) return;
 
     const currentMatches: { [lId: string]: string } =
-      answers[questionId] && typeof answers[questionId] === 'object' && !Array.isArray(answers[questionId])
+      answers[questionId] &&
+      typeof answers[questionId] === 'object' &&
+      !Array.isArray(answers[questionId])
         ? { ...answers[questionId] }
         : {};
 
@@ -355,7 +404,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
     if (val === undefined || val === null || val === '') return false;
     if (qItem.type === 'FAST_ANSWER' && String(val).trim() === '') return false;
     if (qItem.type === 'MULTI_SELECT' && (!Array.isArray(val) || val.length === 0)) return false;
-    if (qItem.type === 'MATCHING' && (typeof val !== 'object' || Object.keys(val).length === 0)) return false;
+    if (qItem.type === 'MATCHING' && (typeof val !== 'object' || Object.keys(val).length === 0))
+      return false;
     return true;
   };
 
@@ -467,13 +517,18 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
 
             <div className="inline-flex items-center gap-6 bg-slate-950/80 px-6 py-3 rounded-2xl border border-slate-800">
               <div>
-                <span className="text-[10px] font-black text-slate-400 uppercase block tracking-wider">Nota Final</span>
+                <span className="text-[10px] font-black text-slate-400 uppercase block tracking-wider">
+                  Nota Final
+                </span>
                 <span className="text-3xl font-black font-mono text-white">
-                  {feedbackResult.finalGrade?.toFixed(1)} <span className="text-xs text-slate-500">/ 10</span>
+                  {feedbackResult.finalGrade?.toFixed(1)}{' '}
+                  <span className="text-xs text-slate-500">/ 10</span>
                 </span>
               </div>
               <div className="border-l border-slate-800 pl-6">
-                <span className="text-[10px] font-black text-slate-400 uppercase block tracking-wider">Acertos</span>
+                <span className="text-[10px] font-black text-slate-400 uppercase block tracking-wider">
+                  Acertos
+                </span>
                 <span className="text-2xl font-black font-mono text-emerald-400">
                   {feedbackResult.totalCorrect} / {feedbackResult.totalQuestions}
                 </span>
@@ -514,7 +569,10 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
             </h3>
 
             {feedbackResult.evaluatedAnswers?.map((item: any, idx: number) => {
-              const isBlank = item.studentAnswer === 'Em branco' || item.studentAnswer === '""' || !item.studentAnswer;
+              const isBlank =
+                item.studentAnswer === 'Em branco' ||
+                item.studentAnswer === '""' ||
+                !item.studentAnswer;
 
               return (
                 <div
@@ -547,11 +605,15 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
                     )}
                   </div>
 
-                  <h4 className="font-black text-white text-base uppercase leading-snug">{item.title}</h4>
+                  <h4 className="font-black text-white text-base uppercase leading-snug">
+                    {item.title}
+                  </h4>
 
                   {item.justification && (
                     <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-300">
-                      <strong className="text-emerald-400 uppercase font-black">Comentário do Instrutor: </strong>
+                      <strong className="text-emerald-400 uppercase font-black">
+                        Comentário do Instrutor:{' '}
+                      </strong>
                       <span>{item.justification}</span>
                     </div>
                   )}
@@ -565,26 +627,17 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
   }
 
   const q = currentQuestionList[currentIdx];
-  const currentVal = q ? answers[q.id] : null;
+  const currentVal = q ? answers[q.id] : undefined;
   const isCurrentAnswered = q ? isQuestionAnswered(q) : false;
-
-  // Resolução tolerante e estruturada dos pares para questão do tipo MATCHING
-  const matchingPairsList = q && q.type === 'MATCHING' ? extractMatchingPairs(q) : [];
-  
-  // Lista de itens da Coluna B (se não estiver gerado ainda, gera na hora com base nos pares)
-  const matchingRightItems = q && q.type === 'MATCHING'
-    ? (matchingRightStates[q.id] && matchingRightStates[q.id].length > 0
-        ? matchingRightStates[q.id]
-        : matchingPairsList.map((p) => ({ id: p.id, text: p.right })))
-    : [];
 
   const currentMatchingAnswers: { [lId: string]: string } =
     currentVal && typeof currentVal === 'object' && !Array.isArray(currentVal) ? currentVal : {};
 
+  const formattedStudentName = formatPersonName(studentUser?.name) || studentUser?.name || 'Aluno';
+
   return (
     <div className="min-h-screen bg-[#070b19] text-slate-100 font-sans p-3 sm:p-6 select-none flex flex-col justify-between">
       <div className="max-w-4xl mx-auto w-full space-y-4 sm:space-y-6">
-        
         {/* CABEÇALHO COM CRONÔMETRO E STATUS */}
         <header className="bg-slate-900/95 border border-slate-800 p-4 rounded-3xl shadow-2xl backdrop-blur-md flex items-center justify-between">
           <div className="truncate pr-2">
@@ -594,8 +647,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
                 {quizData?.title || 'Avaliação Oficial'}
               </h2>
             </div>
-            <span className="text-xs text-slate-400 uppercase font-bold tracking-wide block truncate">
-              Aluno: <strong className="text-white">{studentUser?.name}</strong>
+            <span className="text-xs text-slate-400 font-bold tracking-wide block truncate">
+              Aluno: <strong className="text-white">{formattedStudentName}</strong>
             </span>
           </div>
 
@@ -618,7 +671,9 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
           <div className="flex items-center justify-between text-[11px] font-bold text-slate-400 px-1">
             <span className="flex items-center gap-1.5 uppercase tracking-wider">
               <BookmarkCheck className="w-3.5 h-3.5 text-blue-400" />
-              <span>Mapa de Questões ({answeredCount}/{totalQuestionsCount} respondidas)</span>
+              <span>
+                Mapa de Questões ({answeredCount}/{totalQuestionsCount} respondidas)
+              </span>
             </span>
             <span className="text-slate-500">Toque no número para saltar</span>
           </div>
@@ -631,7 +686,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               let btnStyle = 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700';
 
               if (isCurrent) {
-                btnStyle = 'bg-blue-600 text-white border-blue-400 ring-2 ring-blue-500/50 shadow-lg shadow-blue-600/40 scale-105';
+                btnStyle =
+                  'bg-blue-600 text-white border-blue-400 ring-2 ring-blue-500/50 shadow-lg shadow-blue-600/40 scale-105';
               } else if (answered) {
                 btnStyle = 'bg-emerald-950/60 text-emerald-300 border-emerald-500/50 font-black';
               } else {
@@ -722,7 +778,9 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
                         }`}
                       >
                         {q.type === 'TRUE_FALSE'
-                          ? opt.text?.toLowerCase() === 'verdadeiro' ? '✓' : '✗'
+                          ? opt.text?.toLowerCase() === 'verdadeiro'
+                            ? '✓'
+                            : '✗'
                           : String.fromCharCode(65 + optIdx)}
                       </span>
                       <span className="text-xs sm:text-sm font-bold uppercase tracking-wide flex-1">
@@ -748,7 +806,9 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
                     const selectedList: string[] = Array.isArray(currentVal) ? currentVal : [];
                     const isSelected =
                       selectedList.includes(optIdentifier) ||
-                      selectedList.some((item) => String(item).toLowerCase() === String(opt.text).toLowerCase());
+                      selectedList.some(
+                        (item) => String(item).toLowerCase() === String(opt.text).toLowerCase(),
+                      );
 
                     return (
                       <div
@@ -791,110 +851,135 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
             )}
 
-            {/* 3. MATCHING (Associação entre Coluna A e Coluna B) */}
-            {q.type === 'MATCHING' && (() => {
-              // Desserialização segura dos pares da questão
-              let pairs: any[] = [];
-              if (typeof q.matchingPairs === 'string') {
-                try { pairs = JSON.parse(q.matchingPairs); } catch { pairs = []; }
-              } else if (Array.isArray(q.matchingPairs)) {
-                pairs = q.matchingPairs;
-              } else if (Array.isArray(q.options) && q.options.length > 0) {
-                pairs = q.options.map((opt: any, idx: number) => {
-                  const parts = (opt.text || '').split(opt.text?.includes('⇄') ? '⇄' : ':');
-                  return {
-                    id: String(opt.id || idx + 1),
-                    left: parts[0]?.trim() || `Item ${idx + 1}`,
-                    right: parts[1]?.trim() || `Definição ${idx + 1}`,
-                  };
-                });
-              }
+            {/* 3. MATCHING (Associação entre Coluna A e Coluna B — Texto Completo) */}
+            {q.type === 'MATCHING' &&
+              (() => {
+                const pairs = extractMatchingPairs(q);
 
-              // Lista da Coluna B
-              const rightList = matchingRightStates[q.id]?.length > 0 
-                ? matchingRightStates[q.id] 
-                : pairs.map((p, idx) => ({ id: String(p.id || idx + 1), text: p.right }));
+                const rightList =
+                  matchingRightStates[q.id]?.length > 0
+                    ? matchingRightStates[q.id]
+                    : pairs.map((p, idx) => ({ id: String(p.id || idx + 1), text: p.right }));
 
-              return (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
-                      <ArrowRightLeft className="w-4 h-4" />
-                      <span>Toque no item da Coluna A e depois no par da Coluna B:</span>
-                    </span>
-                    <span className="text-[11px] font-mono text-slate-400">
-                      {Object.keys(currentMatchingAnswers).length}/{pairs.length} conectados
-                    </span>
-                  </div>
+                const pairBadgeColors = [
+                  'bg-teal-400 text-slate-950',
+                  'bg-sky-400 text-slate-950',
+                  'bg-amber-400 text-slate-950',
+                  'bg-fuchsia-400 text-slate-950',
+                  'bg-lime-400 text-slate-950',
+                  'bg-rose-400 text-slate-950',
+                ];
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {/* Coluna A */}
-                    <div className="space-y-2.5">
-                      <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna A</span>
-                      {pairs.map((pair: any, pIdx: number) => {
-                        const leftId = String(pair.id || pIdx + 1);
-                        const isPaired = Boolean(currentMatchingAnswers[leftId]);
-                        const isSelected = selectedMatchingLeftId === leftId;
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
+                        <ArrowRightLeft className="w-4 h-4 shrink-0" />
+                        <span>Toque no item da Coluna A e depois no par da Coluna B:</span>
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        {Object.keys(currentMatchingAnswers).length}/{pairs.length} conectados
+                      </span>
+                    </div>
 
-                        return (
-                          <div
-                            key={leftId}
-                            onClick={() => {
-                              if (isPaired) {
-                                handleRemoveMatchingPair(q.id, leftId);
-                              } else {
-                                handleSelectMatchingLeft(leftId);
-                              }
-                            }}
-                            className={`p-3.5 rounded-2xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-between ${
-                              isSelected
-                                ? 'bg-teal-500/30 border-teal-400 ring-2 ring-teal-400/50 text-white'
-                                : isPaired
-                                ? 'bg-teal-950/50 border-teal-600 text-teal-200'
-                                : 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-700'
-                            }`}
-                          >
-                            <span className="truncate pr-1 uppercase">{pair.left}</span>
-                            {isPaired ? (
-                              <span className="w-5 h-5 rounded-full bg-teal-500 text-slate-950 font-black text-[10px] flex items-center justify-center shrink-0">
-                                ✓
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      {/* Coluna A */}
+                      <div className="space-y-2.5">
+                        <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
+                          Coluna A
+                        </span>
+                        {pairs.map((pair: any, pIdx: number) => {
+                          const leftId = String(pair.id || pIdx + 1);
+                          const isPaired = Boolean(currentMatchingAnswers[leftId]);
+                          const isSelected = selectedMatchingLeftId === leftId;
+                          const badgeColor = pairBadgeColors[pIdx % pairBadgeColors.length];
+
+                          return (
+                            <div
+                              key={leftId}
+                              onClick={() => {
+                                if (isPaired) {
+                                  handleRemoveMatchingPair(q.id, leftId);
+                                } else {
+                                  handleSelectMatchingLeft(leftId);
+                                }
+                              }}
+                              className={`p-3.5 rounded-2xl border text-xs font-bold transition-all cursor-pointer flex items-start justify-between gap-2.5 ${
+                                isSelected
+                                  ? 'bg-teal-500/30 border-teal-400 ring-2 ring-teal-400/50 text-white'
+                                  : isPaired
+                                  ? 'bg-teal-950/50 border-teal-600 text-teal-100'
+                                  : 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-700'
+                              }`}
+                            >
+                              <span className="whitespace-normal break-words leading-snug text-left flex-1 uppercase">
+                                {pair.left}
                               </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-500 font-mono">#{pIdx + 1}</span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                              {isPaired ? (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-black text-[10px] shrink-0 ${badgeColor}`}
+                                >
+                                  #{pIdx + 1}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-slate-500 font-mono shrink-0 pt-0.5">
+                                  #{pIdx + 1}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
 
-                    {/* Coluna B */}
-                    <div className="space-y-2.5">
-                      <span className="text-[10px] font-black uppercase text-slate-400 block text-center">Coluna B</span>
-                      {rightList.map((rItem: any) => {
-                        const isPaired = Object.values(currentMatchingAnswers).includes(rItem.id);
+                      {/* Coluna B */}
+                      <div className="space-y-2.5">
+                        <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
+                          Coluna B
+                        </span>
+                        {rightList.map((rItem: any) => {
+                          const pairedLeftKey = Object.keys(currentMatchingAnswers).find(
+                            (k) => currentMatchingAnswers[k] === rItem.id,
+                          );
+                          const pairedLeftIdx = pairedLeftKey
+                            ? pairs.findIndex(
+                                (p: any, idx: number) => String(p.id || idx + 1) === pairedLeftKey,
+                              )
+                            : -1;
+                          const isPaired = pairedLeftIdx !== -1;
+                          const badgeColor = isPaired
+                            ? pairBadgeColors[pairedLeftIdx % pairBadgeColors.length]
+                            : '';
 
-                        return (
-                          <div
-                            key={rItem.id}
-                            onClick={() => handleSelectMatchingRight(q.id, rItem.id)}
-                            className={`p-3.5 rounded-2xl border text-xs font-medium transition-all cursor-pointer flex items-center justify-between ${
-                              isPaired
-                                ? 'bg-teal-950/40 border-teal-600 text-teal-200 ring-1 ring-teal-500/30'
-                                : selectedMatchingLeftId
-                                ? 'bg-slate-900 border-teal-500/50 hover:bg-teal-950/30 text-white animate-pulse'
-                                : 'bg-slate-950 border-slate-800 text-slate-300'
-                            }`}
-                          >
-                            <span className="truncate pr-1">{rItem.text}</span>
-                            {isPaired && <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />}
-                          </div>
-                        );
-                      })}
+                          return (
+                            <div
+                              key={rItem.id}
+                              onClick={() => handleSelectMatchingRight(q.id, rItem.id)}
+                              className={`p-3.5 rounded-2xl border text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2.5 ${
+                                isPaired
+                                  ? 'bg-teal-950/40 border-teal-600 text-teal-100 ring-1 ring-teal-500/30'
+                                  : selectedMatchingLeftId
+                                  ? 'bg-slate-900 border-teal-500/50 hover:bg-teal-950/30 text-white animate-pulse'
+                                  : 'bg-slate-950 border-slate-800 text-slate-300'
+                              }`}
+                            >
+                              <span className="whitespace-normal break-words leading-snug text-left flex-1">
+                                {rItem.text}
+                              </span>
+                              {isPaired && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full font-black text-[10px] shrink-0 ${badgeColor}`}
+                                >
+                                  #{pairedLeftIdx + 1}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
             {/* 4. PUZZLE / ORDENAÇÃO */}
             {q.type === 'PUZZLE' && (
@@ -930,7 +1015,9 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={pIdx === (puzzleStates[q.id]?.length || q.options?.length || 4) - 1}
+                          disabled={
+                            pIdx === (puzzleStates[q.id]?.length || q.options?.length || 4) - 1
+                          }
                           onClick={() => handleMovePuzzleItem(q.id, pIdx, 'down')}
                           className="p-1.5 bg-slate-800 hover:bg-slate-700 disabled:opacity-20 rounded-lg text-slate-200 cursor-pointer transition-colors"
                         >
@@ -959,38 +1046,53 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
             )}
 
-            {/* 6. SLIDER / ESTIMATIVA */}
-            {q.type === 'SLIDER' && (() => {
-              const conf = typeof q.sliderConfig === 'string' ? JSON.parse(q.sliderConfig || '{}') : q.sliderConfig || {};
-              const min = conf.min ?? 0;
-              const max = conf.max ?? 100;
-              const val = currentVal !== undefined ? currentVal : min;
+            {/* 6. SLIDER / ESTIMATIVA COM CONTROLE DE PRECISÃO */}
+            {q.type === 'SLIDER' &&
+              (() => {
+                const conf = parseSliderConfig(q.sliderConfig);
+                const defaultMid = getDefaultSliderMid(conf.min, conf.max, conf.step);
+                const hasValue =
+                  currentVal !== undefined && currentVal !== null && currentVal !== '';
+                const numericVal = hasValue ? Number(currentVal) : defaultMid;
 
-              return (
-                <div className="space-y-3 bg-slate-950 p-4 rounded-2xl border border-slate-800">
-                  <div className="flex justify-between text-xs font-mono font-black text-slate-400 uppercase">
-                    <span>Min: {min}</span>
-                    <span className="text-base font-black text-amber-300 font-mono">{val} {conf.unit || ''}</span>
-                    <span>Max: {max}</span>
+                return (
+                  <div className="space-y-3">
+                    <PrecisionSlider
+                      min={conf.min}
+                      max={conf.max}
+                      step={conf.step}
+                      unit={conf.unit}
+                      value={numericVal}
+                      onChange={(nextVal) => handleSelectAnswer(q.id, nextVal)}
+                      disabled={isSubmitting}
+                    />
+
+                    {!hasValue && (
+                      <div className="flex flex-col sm:flex-row items-center justify-between gap-2 bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-2.5 text-xs">
+                        <span className="text-amber-200/90 text-center sm:text-left">
+                          Ajuste o valor ou toque ao lado para confirmar o número exibido como resposta.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectAnswer(q.id, numericVal)}
+                          className="bg-emerald-600 hover:bg-emerald-500 text-white font-black px-3.5 py-1.5 rounded-xl text-[11px] uppercase tracking-wider shrink-0 cursor-pointer transition-colors"
+                        >
+                          Confirmar {numericVal}
+                          {conf.unit ? ` ${conf.unit}` : ''}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  <input
-                    type="range"
-                    min={min}
-                    max={max}
-                    step={conf.step || 1}
-                    value={val}
-                    onChange={(e) => handleSelectAnswer(q.id, Number(e.target.value))}
-                    className="w-full h-2 bg-slate-900 rounded-lg appearance-none cursor-pointer accent-emerald-500"
-                  />
-                </div>
-              );
-            })()}
+                );
+              })()}
           </div>
         ) : (
           <div className="bg-slate-900 border border-slate-800 p-8 rounded-3xl text-center space-y-3">
             <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
             <h3 className="text-base font-bold text-white">Carregando questões da avaliação...</h3>
-            <p className="text-xs text-slate-400">Aguarde um momento enquanto os itens são organizados.</p>
+            <p className="text-xs text-slate-400">
+              Aguarde um momento enquanto os itens são organizados.
+            </p>
           </div>
         )}
 
@@ -1044,7 +1146,6 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
             <span>Entregar Prova</span>
           </button>
         </div>
-
       </div>
 
       {/* MODAL DE CONFIRMAÇÃO DE QUESTÕES EM BRANCO */}
@@ -1056,11 +1157,17 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
             </div>
 
             <div className="space-y-2">
-              <h3 className="text-xl font-black text-white uppercase tracking-wide">Atenção: Questões em Branco</h3>
+              <h3 className="text-xl font-black text-white uppercase tracking-wide">
+                Atenção: Questões em Branco
+              </h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Você deixou <strong className="text-amber-400 font-black">{blankQuestionIndexes.length} questão(ões)</strong> sem responder:
+                Você deixou{' '}
+                <strong className="text-amber-400 font-black">
+                  {blankQuestionIndexes.length} questão(ões)
+                </strong>{' '}
+                sem responder:
               </p>
-              
+
               <div className="flex flex-wrap items-center justify-center gap-1.5 py-1">
                 {blankQuestionIndexes.map((num) => (
                   <button
@@ -1079,7 +1186,8 @@ export const FormalExamView: React.FC<FormalExamViewProps> = ({
               </div>
 
               <p className="text-[11px] text-slate-500">
-                Questões não respondidas serão computadas como <strong>0,0 ponto</strong>. Toque em qualquer número acima para ir direto a ela ou clique em revisar.
+                Questões não respondidas serão computadas como <strong>0,0 ponto</strong>. Toque em
+                qualquer número acima para ir direto a ela ou clique em revisar.
               </p>
             </div>
 

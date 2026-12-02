@@ -5,6 +5,7 @@ import { getSocket } from '../../services/socket';
 import { formatPersonName } from '../../utils/formatters';
 import { FormalExamView } from './FormalExamView';
 import { StudentLibrary } from './StudentLibrary';
+import { PrecisionSlider } from '../../components/PrecisionSlider';
 import {
   AlertCircle,
   Loader2,
@@ -529,7 +530,8 @@ export const StudentJoin: React.FC = () => {
 
       if (data.sliderConfig || data.type === 'SLIDER') {
         const conf = parseSliderConfig(data.sliderConfig);
-        setSliderVal(conf.min);
+        const mid = Math.round(((conf.min + conf.max) / 2) / (conf.step || 1)) * (conf.step || 1);
+        setSliderVal(Math.min(conf.max, Math.max(conf.min, mid)));
       }
 
       if (data.type === 'PUZZLE' && data.options) {
@@ -1629,99 +1631,131 @@ export const StudentJoin: React.FC = () => {
               </div>
             )}
 
-            {/* ⇄ MATCHING (ASSOCIAÇÃO DE COLUNAS/PARES) */}
-            {currentQuestion.type === 'MATCHING' && (
-              <div className="space-y-3">
-                <div className="text-center">
-                  <span className="text-xs font-black uppercase text-teal-400 tracking-wider flex items-center justify-center gap-1.5">
-                    <ArrowRightLeft className="w-4 h-4" />
-                    <span>Toque na Coluna A e depois na Coluna B para associar</span>
-                  </span>
-                </div>
+            {/* ⇄ MATCHING (ASSOCIAÇÃO DE COLUNAS/PARES — TEXTO COMPLETO) */}
+            {currentQuestion.type === 'MATCHING' && (() => {
+              const pairBadgeColors = [
+                'bg-teal-400 text-slate-950',
+                'bg-sky-400 text-slate-950',
+                'bg-amber-400 text-slate-950',
+                'bg-fuchsia-400 text-slate-950',
+                'bg-lime-400 text-slate-950',
+                'bg-rose-400 text-slate-950',
+              ];
 
-                <div className="grid grid-cols-2 gap-2.5 min-h-[160px] max-h-[48vh] overflow-y-auto p-1">
-                  <div className="space-y-2">
-                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
-                      Coluna A
+              return (
+                <div className="space-y-3">
+                  <div className="text-center">
+                    <span className="text-xs font-black uppercase text-teal-400 tracking-wider flex items-center justify-center gap-1.5">
+                      <ArrowRightLeft className="w-4 h-4 shrink-0" />
+                      <span>Toque na Coluna A e depois na Coluna B para associar</span>
                     </span>
-                    {matchingLeftItems.map((item, idx) => {
-                      const isPaired = Boolean(pairedMatches[item.id]);
-                      const isSelected = selectedLeftId === item.id;
+                  </div>
 
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={() => {
-                            if (isPaired) {
-                              handleRemoveMatchingPair(item.id);
-                            } else {
-                              handleSelectMatchingLeft(item.id);
-                            }
-                          }}
-                          className={`p-3 rounded-2xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-between ${
-                            isSelected
-                              ? 'bg-teal-500/30 border-teal-400 ring-2 ring-teal-400/50 text-white'
-                              : isPaired
-                              ? 'bg-teal-950/50 border-teal-600 text-teal-200'
-                              : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
-                          }`}
-                        >
-                          <span className="truncate pr-1">{item.text}</span>
-                          {isPaired ? (
-                            <span className="w-5 h-5 rounded-full bg-teal-500 text-slate-950 font-black text-[10px] flex items-center justify-center shrink-0">
-                              ✓
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-0.5">
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
+                        Coluna A
+                      </span>
+                      {matchingLeftItems.map((item, idx) => {
+                        const isPaired = Boolean(pairedMatches[item.id]);
+                        const isSelected = selectedLeftId === item.id;
+                        const badgeColor = pairBadgeColors[idx % pairBadgeColors.length];
+
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => {
+                              if (isPaired) {
+                                handleRemoveMatchingPair(item.id);
+                              } else {
+                                handleSelectMatchingLeft(item.id);
+                              }
+                            }}
+                            className={`p-3 rounded-2xl border text-xs font-bold transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                              isSelected
+                                ? 'bg-teal-500/30 border-teal-400 ring-2 ring-teal-400/50 text-white'
+                                : isPaired
+                                ? 'bg-teal-950/50 border-teal-600 text-teal-100'
+                                : 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
+                            }`}
+                          >
+                            <span className="whitespace-normal break-words leading-snug text-left flex-1">
+                              {item.text}
                             </span>
-                          ) : (
-                            <span className="text-[10px] text-slate-500 font-mono">#{idx + 1}</span>
-                          )}
-                        </div>
-                      );
-                    })}
+                            {isPaired ? (
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-black text-[10px] shrink-0 ${badgeColor}`}
+                              >
+                                #{idx + 1}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 font-mono shrink-0 pt-0.5">
+                                #{idx + 1}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-2">
+                      <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
+                        Coluna B
+                      </span>
+                      {matchingRightItems.map((item) => {
+                        const pairedLeftKey = Object.keys(pairedMatches).find(
+                          (k) => pairedMatches[k] === item.id,
+                        );
+                        const pairedLeftIdx = pairedLeftKey
+                          ? matchingLeftItems.findIndex((l) => l.id === pairedLeftKey)
+                          : -1;
+                        const isPaired = pairedLeftIdx !== -1;
+                        const badgeColor = isPaired
+                          ? pairBadgeColors[pairedLeftIdx % pairBadgeColors.length]
+                          : '';
+
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => handleSelectMatchingRight(item.id)}
+                            className={`p-3 rounded-2xl border text-xs font-medium transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                              isPaired
+                                ? 'bg-teal-950/40 border-teal-600 text-teal-100 ring-1 ring-teal-500/30'
+                                : selectedLeftId
+                                ? 'bg-slate-900/90 border-teal-500/40 hover:bg-teal-950/30 text-white animate-pulse'
+                                : 'bg-slate-900 border-slate-800 text-slate-300'
+                            }`}
+                          >
+                            <span className="whitespace-normal break-words leading-snug text-left flex-1">
+                              {item.text}
+                            </span>
+                            {isPaired && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full font-black text-[10px] shrink-0 ${badgeColor}`}
+                              >
+                                #{pairedLeftIdx + 1}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <span className="text-[10px] font-black uppercase text-slate-400 block text-center">
-                      Coluna B
+                  <button
+                    type="button"
+                    onClick={handleSendMatchingAnswer}
+                    className="w-full bg-teal-600 hover:bg-teal-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-teal-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform mt-2"
+                  >
+                    <Check className="w-5 h-5" />
+                    <span>
+                      Confirmar Associações ({Object.keys(pairedMatches).length}/
+                      {matchingLeftItems.length})
                     </span>
-                    {matchingRightItems.map((item) => {
-                      const pairedLeftKey = Object.keys(pairedMatches).find(
-                        (k) => pairedMatches[k] === item.id,
-                      );
-                      const isPaired = Boolean(pairedLeftKey);
-
-                      return (
-                        <div
-                          key={item.id}
-                          onClick={() => handleSelectMatchingRight(item.id)}
-                          className={`p-3 rounded-2xl border text-xs font-medium transition-all cursor-pointer flex items-center justify-between ${
-                            isPaired
-                              ? 'bg-teal-950/40 border-teal-600 text-teal-200 ring-1 ring-teal-500/30'
-                              : selectedLeftId
-                              ? 'bg-slate-900/90 border-teal-500/40 hover:bg-teal-950/30 text-white animate-pulse'
-                              : 'bg-slate-900 border-slate-800 text-slate-300'
-                          }`}
-                        >
-                          <span className="truncate pr-1">{item.text}</span>
-                          {isPaired && <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handleSendMatchingAnswer}
-                  className="w-full bg-teal-600 hover:bg-teal-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-teal-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform mt-2"
-                >
-                  <Check className="w-5 h-5" />
-                  <span>
-                    Confirmar Associações ({Object.keys(pairedMatches).length}/
-                    {matchingLeftItems.length})
-                  </span>
-                </button>
-              </div>
-            )}
+              );
+            })()}
 
             {/* VERDADEIRO OU FALSO */}
             {currentQuestion.type === 'TRUE_FALSE' &&
@@ -1787,49 +1821,30 @@ export const StudentJoin: React.FC = () => {
 
             {/* SLIDER NUMÉRICO */}
             {currentQuestion.type === 'SLIDER' &&
-              (() => {
-                const conf = parseSliderConfig(currentQuestion.sliderConfig);
-                return (
-                  <div className="space-y-6 bg-slate-900/90 border border-slate-800 p-6 rounded-3xl shadow-2xl text-center">
-                    <div className="flex items-center justify-center gap-2 text-slate-300">
-                      <Sliders className="w-5 h-5 text-blue-400" />
-                      <span className="text-xs font-bold uppercase tracking-wider">
-                        Ajuste o Valor Estimado
-                      </span>
-                    </div>
-                    <div className="py-4">
-                      <span className="text-5xl font-black text-white font-mono">
-                        {sliderVal} {conf.unit}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={conf.min}
-                      max={conf.max}
-                      step={conf.step || 1}
-                      value={sliderVal}
-                      onChange={(e) => setSliderVal(Number(e.target.value))}
-                      className="w-full h-3 bg-slate-950 rounded-lg appearance-none cursor-pointer accent-blue-500"
-                    />
-                    <div className="flex justify-between text-xs font-bold text-slate-500 px-1 font-mono">
-                      <span>
-                        {conf.min} {conf.unit}
-                      </span>
-                      <span>
-                        {conf.max} {conf.unit}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleSendSliderAnswer}
-                      className="w-full bg-emerald-600 hover:bg-emerald-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform"
-                    >
-                      <Check className="w-5 h-5" />
-                      <span>Confirmar Valor</span>
-                    </button>
-                  </div>
-                );
-              })()}
+            (() => {
+              const conf = parseSliderConfig(currentQuestion.sliderConfig);
+              return (
+                <div className="space-y-4">
+                  <PrecisionSlider
+                    min={conf.min}
+                    max={conf.max}
+                    step={conf.step || 1}
+                    unit={conf.unit}
+                    value={sliderVal}
+                    onChange={setSliderVal}
+                    disabled={hasAnswered || roundFinished}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendSliderAnswer}
+                    className="w-full bg-emerald-600 hover:bg-emerald-500 font-black py-4 rounded-2xl text-white shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <Check className="w-5 h-5" />
+                    <span>Confirmar Valor</span>
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* MÚLTIPLA ESCOLHA TRADICIONAL (1 OPÇÃO) */}
             {currentQuestion.type === 'MULTIPLE_CHOICE' && (
